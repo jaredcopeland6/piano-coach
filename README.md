@@ -11,8 +11,22 @@ Live: https://jaredcopeland6.github.io/piano-coach/
 - **M1 (done):** import MusicXML (.musicxml/.mxl) and MIDI (.mid), falling
   notes over a keyboard, piano playback, speed 25–100%, A–B measure loop,
   left/right/both hands, songs saved on the device.
-- M2: microphone, calibration and debug view, WAIT mode (right hand).
-- M3: chords and both hands. M4: FOLLOW mode. M5: MIDI keyboards, progress.
+- **M2 (done):** listens through the microphone (on the audio thread),
+  microphone setup screen (room noise, tuning offset, sensitivity per octave,
+  live view, test notes, WAV recording), WAIT mode (stops at each note until
+  you play it; catches up if you play ahead; left hand plays along).
+- M3: tune chords and both hands on your real piano. M4: FOLLOW mode.
+  M5: MIDI keyboards (not on iPhone), progress.
+
+## How listening works
+
+`src/audio/dsp/analyzer.ts`. It doesn't try to transcribe everything; it
+checks whether the notes it's waiting for were just played. For each key it
+measures that key's overtones against the room's background noise, counts a
+"strike" when they jump suddenly (so pedal-held notes don't count again),
+and rejects the classic mistakes: the octave below, a neighbouring key, and
+notes that are just overtones of other notes. Tests use synthetic piano
+notes; recordings from the setup screen can be added as more tests.
 
 ## Commands
 

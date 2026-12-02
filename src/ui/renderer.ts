@@ -34,6 +34,10 @@ export interface FrameState {
   pxPerBeat: number;
   practiceHands: readonly Hand[];
   loop: { start: number; end: number } | null;
+  /** WAIT mode: keys it's waiting for you to play (drawn with a pulsing ring). */
+  waiting: number[];
+  /** Keys the microphone just heard, with how fresh (1 = now, 0 = faded). */
+  heard: Map<number, number>;
   palette: Palette;
 }
 
@@ -135,6 +139,35 @@ export function drawFrame(ctx: CanvasRenderingContext2D, s: FrameState) {
   ctx.fillRect(0, hitY - 2, width, 2);
 
   drawKeyboard(ctx, s, hitY, sounding);
+
+  // Waiting: pulsing ring on the keys to play.
+  if (s.waiting.length) {
+    const pulse = 0.55 + 0.45 * Math.sin(performance.now() / 160);
+    ctx.strokeStyle = P.hitLine;
+    ctx.lineWidth = 3;
+    ctx.globalAlpha = pulse;
+    for (const p of s.waiting) {
+      const k = layout.key(p);
+      if (!k) continue;
+      const h = k.black ? s.keyboardH * 0.62 : s.keyboardH;
+      ctx.strokeRect(k.x + 1.5, hitY + 1.5, k.w - 3, h - 3);
+    }
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 1;
+  }
+  // Heard by the mic: a small dot at the bottom of the key.
+  for (const [p, fresh] of s.heard) {
+    const k = layout.key(p);
+    if (!k || fresh <= 0) continue;
+    ctx.globalAlpha = fresh;
+    ctx.fillStyle = s.waiting.includes(p) ? '#7ad69a' : '#ef6b6b';
+    const r = Math.max(3, Math.min(6, k.w * 0.25));
+    const y = hitY + (k.black ? s.keyboardH * 0.62 : s.keyboardH) - r - 6;
+    ctx.beginPath();
+    ctx.arc(k.x + k.w / 2, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
 }
 
 function drawKeyboard(ctx: CanvasRenderingContext2D, s: FrameState, top: number, sounding: Map<number, Hand>) {

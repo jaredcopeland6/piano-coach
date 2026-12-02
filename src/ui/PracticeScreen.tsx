@@ -1,17 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { audioContext } from '../audio/context';
+import { applyListenSettings, mic, tap } from '../audio/detectors';
+import type { NoteDetector } from '../audio/NoteDetector';
 import { synth } from '../audio/synth';
 import { Player } from '../engine/player';
+import { WaitController } from '../engine/waitMode';
 import { TempoMap } from '../engine/tempoMap';
 import { Transport } from '../engine/transport';
 import { buildSteps } from '../song/steps';
 import { measureIndexAt, measureLabel, noteLabel, pitchName, splitHands, type Hand, type Song } from '../song/types';
-import { DEFAULT_PREFS, getPrefs, getSong, savePrefs, saveSong, type SongPrefs } from '../store/db';
+import {
+  DEFAULT_PREFS,
+  getListenSettings,
+  getPrefs,
+  getSong,
+  savePrefs,
+  saveSong,
+  type ListenSettings,
+  type SongPrefs,
+} from '../store/db';
 import { FallingNotes } from './FallingNotes';
 import { useWakeLock } from './useWakeLock';
 
 const HANDS: Record<SongPrefs['practice'], Hand[]> = { L: ['L'], R: ['R'], both: ['L', 'R'] };
 
-export function PracticeScreen({ songId, onBack }: { songId: string; onBack: () => void }) {
+export function PracticeScreen({ songId, onBack, onSetup }: { songId: string; onBack: () => void; onSetup: () => void }) {
   const [song, setSong] = useState<Song | null>(null);
   const [prefs, setPrefs] = useState<SongPrefs | null>(null);
   const [missing, setMissing] = useState(false);
@@ -39,25 +52,36 @@ export function PracticeScreen({ songId, onBack }: { songId: string; onBack: () 
     );
   }
   if (!song || !prefs) return <div className="practice loading" aria-busy="true" />;
-  return <Practice key={song.id + song.splitPoint} song={song} initial={prefs} onBack={onBack} onSongChange={setSong} />;
+  return (
+    <Practice key={song.id + song.splitPoint} song={song} initial={prefs} onBack={onBack} onSetup={onSetup} onSongChange={setSong} />
+  );
 }
 
 function Practice({
   song,
   initial,
   onBack,
+  onSetup,
   onSongChange,
 }: {
   song: Song;
   initial: SongPrefs;
   onBack: () => void;
+  onSetup: () => void;
   onSongChange: (s: Song) => void;
 }) {
   const [prefs, setPrefsState] = useState(initial);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const [panel, setPanel] = useState<'none' | 'loop' | 'settings'>('none');
-  const [hud, setHud] = useState({ measure: 0, playing: false, loopCount: 0, next: '' });
+  const [hud, setHud] = useState({ measure: 0, playing: false, loopCount: 0, next: '', waiting: '' });
+  const [listen, setListen] = useState<ListenSettings | null>(null);
+  const [micError, setMicError] = useState<string | null>(null);
+  const waitRef = useRef<WaitController | null>(null);
+  const heardRef = useRef(new Map<number, number>());
+  useEffect(() => {
+    getListenSettings().then(setListen);
+  }, []);
   const [soundStatus, setSoundStatus] = useState(synth.status);
 
   const { transport, player } = useMemo(() => {
@@ -93,6 +117,36 @@ function Practice({
 
   const steps = useMemo(() => ({ L: buildSteps(song.notes, ['L']), R: buildSteps(song.notes, ['R']) }), [song]);
 
+  // WAIT mode: which "ears" to use (microphone, or on-screen keys for testing).
+  const detector: NoteDetector | null = prefs.mode === 'wait' && listen ? (listen.input === 'tap' ? tap : mic) : null;
+  const detectorRef = useRef(detector);
+  detectorRef.current = detector;
+
+  useEffect(() => {
+    if (!detector) return;
+    const w = new WaitController(transport, detector, buildSteps(song.notes, HANDS[prefs.practice]), () => synth.now());
+    waitRef.current = w;
+    // Tell the listener what the app's own speaker plays, so it isn't mistaken for you.
+    player.onSchedule = (p, t) => detector.synthNote(p, t);
+    const off = detector.on((e) => {
+      if (e.type === 'strike') heardRef.current.set(e.pitch, performance.now());
+    });
+    return () => {
+      off();
+      w.dispose();
+      waitRef.current = null;
+      player.onSchedule = null;
+    };
+  }, [detector, prefs.practice, song, transport, player]);
+
+  // Turn the microphone off when leaving WAIT mode or this screen.
+  useEffect(
+    () => () => {
+      if (detector?.running) detector.stop();
+    },
+    [detector],
+  );
+
   // HUD refresh (measure number, next notes, play state) ~10× a second.
   useEffect(() => {
     const id = setInterval(() => {
@@ -104,10 +158,16 @@ function Practice({
           return `${h}:${s ? s.notes.map(noteLabel).join(' ') : '—'}`;
         })
         .join('|');
+      const w = waitRef.current;
+      const waiting = transport.isWaiting && w?.current ? w.current.notes.map(noteLabel).join(' ') : '';
       setHud((h) =>
-        h.measure === measure && h.playing === transport.isPlaying && h.loopCount === transport.loopCount && h.next === next
+        h.measure === measure &&
+        h.playing === transport.isPlaying &&
+        h.loopCount === transport.loopCount &&
+        h.next === next &&
+        h.waiting === waiting
           ? h
-          : { measure, playing: transport.isPlaying, loopCount: transport.loopCount, next },
+          : { measure, playing: transport.isPlaying, loopCount: transport.loopCount, next, waiting },
       );
       setSoundStatus(synth.status);
     }, 100);
@@ -129,18 +189,54 @@ function Practice({
       savePrefs(song.id, { ...prefsRef.current, position: transport.beat() });
       return;
     }
-    synth.start().then(() => {
-      setSoundStatus(synth.status);
-      transport.play();
-    });
-  }, [transport, song.id]);
+    setMicError(null);
+    const starts: Promise<void>[] = [synth.start()];
+    const d = detectorRef.current;
+    if (d && !d.running) {
+      if (d === mic && listen) applyListenSettings(listen, audioContext().sampleRate);
+      starts.push(d.start());
+    }
+    Promise.all(starts)
+      .then(() => {
+        setSoundStatus(synth.status);
+        transport.play();
+      })
+      .catch((err) => setMicError(err instanceof Error ? err.message : String(err)));
+  }, [transport, song.id, listen]);
 
   const restart = () => {
     transport.seek(transport.loop?.start ?? 0);
   };
 
   const keyTap = useCallback((pitch: number) => {
+    if (detectorRef.current === tap) tap.press(pitch);
     synth.start().then(() => synth.play(pitch, 0.8, synth.now()));
+  }, []);
+
+  const toggleMode = () => {
+    transport.pause();
+    if (prefs.mode === 'wait') {
+      update({ mode: 'listen' });
+      return;
+    }
+    // WAIT mode starts with the right hand; the left hand plays along.
+    const practice = prefs.practice === 'both' ? 'R' : prefs.practice;
+    update({ mode: 'wait', practice, hear: { L: practice === 'R', R: practice === 'L' } });
+  };
+
+  const getWaiting = useCallback(
+    () => (transport.isWaiting && waitRef.current?.current ? waitRef.current.current.notes.map((n) => n.pitch) : []),
+    [transport],
+  );
+  const getHeard = useCallback(() => {
+    const now = performance.now();
+    const out = new Map<number, number>();
+    for (const [p, t] of heardRef.current) {
+      const fresh = 1 - (now - t) / 700;
+      if (fresh > 0) out.set(p, fresh);
+      else heardRef.current.delete(p);
+    }
+    return out;
   }, []);
 
   const setPractice = (practice: SongPrefs['practice']) =>
@@ -165,6 +261,14 @@ function Practice({
           </div>
         </div>
         <button className="icon-btn" onClick={restart} aria-label="Back to start">⏮</button>
+        <button
+          className={`icon-btn text ${prefs.mode === 'wait' ? 'wait-on' : ''}`}
+          onClick={toggleMode}
+          aria-pressed={prefs.mode === 'wait'}
+          title="WAIT mode: stops at each note until you play it"
+        >
+          Wait
+        </button>
         <button className="play-btn" onClick={togglePlay} aria-label={hud.playing ? 'Pause' : 'Play'}>
           {hud.playing ? '❚❚' : '▶'}
         </button>
@@ -207,9 +311,17 @@ function Practice({
           fullKeyboard={prefs.fullKeyboard}
           onTogglePlay={togglePlay}
           onKeyTap={keyTap}
+          getWaiting={getWaiting}
+          getHeard={getHeard}
         />
         <div className="next-notes" aria-live="off">
-          {hud.next
+          {hud.waiting ? (
+            <span className="waiting">
+              {detector?.running && detector.kind === 'mic' && <i className="mic-dot" />}
+              Play <b>{hud.waiting}</b>
+            </span>
+          ) : null}
+          {!hud.waiting && hud.next
             .split('|')
             .filter((x) => practiceHands.includes(x[0] as Hand))
             .map((x) => (
@@ -219,8 +331,15 @@ function Practice({
             ))}
         </div>
         {soundStatus === 'loading' && <div className="toast">Loading piano sounds…</div>}
+        {micError && (
+          <div className="toast error-toast" role="alert" onClick={() => setMicError(null)}>
+            {micError}
+          </div>
+        )}
         {panel === 'loop' && <LoopPanel song={song} prefs={prefs} current={hud.measure} update={update} />}
-        {panel === 'settings' && <SettingsPanel song={song} prefs={prefs} update={update} onSongChange={onSongChange} />}
+        {panel === 'settings' && (
+          <SettingsPanel song={song} prefs={prefs} update={update} onSongChange={onSongChange} onSetup={onSetup} />
+        )}
         <div className="portrait-hint">Turn your phone sideways for the full keyboard.</div>
       </div>
     </div>
@@ -277,11 +396,13 @@ function SettingsPanel({
   prefs,
   update,
   onSongChange,
+  onSetup,
 }: {
   song: Song;
   prefs: SongPrefs;
   update: (p: Partial<SongPrefs>) => void;
   onSongChange: (s: Song) => void;
+  onSetup: () => void;
 }) {
   const resplit = async (p: number) => {
     const s = splitHands(song, p);
@@ -328,6 +449,8 @@ function SettingsPanel({
           </div>
         </>
       )}
+      <h3>Listening</h3>
+      <button className="btn" onClick={onSetup}>Microphone setup…</button>
       <button className="btn small ghost" onClick={() => update({ ...DEFAULT_PREFS, position: 0 })}>Reset settings for this song</button>
     </div>
   );

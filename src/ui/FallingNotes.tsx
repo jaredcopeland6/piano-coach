@@ -12,6 +12,9 @@ interface Props {
   fullKeyboard: boolean;
   onTogglePlay: () => void;
   onKeyTap: (pitch: number) => void;
+  /** Read every frame: keys WAIT mode is waiting for, and keys just heard. */
+  getWaiting?: () => number[];
+  getHeard?: () => Map<number, number>;
 }
 
 function readPalette(): Palette {
@@ -90,6 +93,8 @@ export function FallingNotes(props: Props) {
         pxPerBeat: hitY / p.beatsVisible,
         practiceHands: p.practiceHands,
         loop,
+        waiting: p.getWaiting?.() ?? [],
+        heard: p.getHeard?.() ?? new Map(),
         palette,
       });
       raf = requestAnimationFrame(frame);

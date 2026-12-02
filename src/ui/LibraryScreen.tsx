@@ -5,7 +5,7 @@ import { deleteSong, listSongs, requestPersistence, saveSong } from '../store/db
 
 const SAMPLE = 'samples/ode-to-joy.musicxml';
 
-export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
+export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => void; onSetup: () => void }) {
   const [songs, setSongs] = useState<Song[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,6 +56,9 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
       <header className="lib-head">
         <h1>Piano Coach</h1>
         <div className="actions">
+          <button className="btn" onClick={onSetup}>
+            Mic setup
+          </button>
           <button className="btn primary" onClick={() => fileRef.current?.click()} disabled={busy}>
             {busy ? 'Opening…' : 'Import a song'}
           </button>
