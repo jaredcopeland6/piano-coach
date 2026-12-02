@@ -1,6 +1,7 @@
 // Everything is stored on the device, in IndexedDB. Nothing is uploaded.
 
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { DEFAULT_CONFIG, type DetectorConfig } from '../audio/dsp/analyzer';
 import type { Hand, Song } from '../song/types';
 
 export interface LoopPref {
@@ -11,6 +12,8 @@ export interface LoopPref {
 }
 
 export interface SongPrefs {
+  /** "listen" = plays by itself; "wait" = stops at each note until you play it. */
+  mode: 'listen' | 'wait';
   speed: number;
   practice: 'L' | 'R' | 'both';
   hear: Record<Hand, boolean>;
@@ -22,6 +25,7 @@ export interface SongPrefs {
 }
 
 export const DEFAULT_PREFS: SongPrefs = {
+  mode: 'listen',
   speed: 0.6,
   practice: 'both',
   hear: { L: true, R: true },
@@ -37,19 +41,51 @@ interface StoredSong {
   file: ArrayBuffer;
 }
 
+/** Microphone setup, shared by all songs. */
+export interface ListenSettings {
+  config: DetectorConfig;
+  /** Background noise per frequency, from the quiet-room measurement. */
+  floor: Float32Array | null;
+  floorSampleRate: number;
+  roomNoiseDb: number | null;
+  /** "mic" = listen to the piano; "tap" = tap the on-screen keys (testing). */
+  input: 'mic' | 'tap';
+}
+
+export const DEFAULT_LISTEN: ListenSettings = {
+  config: DEFAULT_CONFIG,
+  floor: null,
+  floorSampleRate: 0,
+  roomNoiseDb: null,
+  input: 'mic',
+};
+
 interface Schema extends DBSchema {
   songs: { key: string; value: StoredSong };
   prefs: { key: string; value: SongPrefs };
+  settings: { key: string; value: ListenSettings };
 }
 
 let dbp: Promise<IDBPDatabase<Schema>> | null = null;
 const db = () =>
-  (dbp ??= openDB<Schema>('piano-coach', 1, {
-    upgrade(d) {
-      d.createObjectStore('songs');
-      d.createObjectStore('prefs');
+  (dbp ??= openDB<Schema>('piano-coach', 2, {
+    upgrade(d, oldVersion) {
+      if (oldVersion < 1) {
+        d.createObjectStore('songs');
+        d.createObjectStore('prefs');
+      }
+      if (oldVersion < 2) d.createObjectStore('settings');
     },
   }));
+
+export async function getListenSettings(): Promise<ListenSettings> {
+  const s = await (await db()).get('settings', 'listen');
+  return { ...DEFAULT_LISTEN, ...s, config: { ...DEFAULT_CONFIG, ...s?.config } };
+}
+
+export async function saveListenSettings(s: ListenSettings): Promise<void> {
+  await (await db()).put('settings', s, 'listen');
+}
 
 export async function listSongs(): Promise<Song[]> {
   const all = await (await db()).getAll('songs');
