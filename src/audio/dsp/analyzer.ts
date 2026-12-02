@@ -34,7 +34,9 @@ export interface DetectorConfig {
   presentDb: number;
   /** How sudden a jump counts as a new key press, dB. */
   riseDb: number;
-  /** Notes of a chord must all arrive within this many seconds. */
+  /** Notes of a chord must all arrive within this many seconds of each other
+   * (generous by default: in WAIT mode there's no hurry, and hands are rarely
+   * exactly together). */
   chordWindowSec: number;
   /** Notes below this pitch are assumed, not listened for (0 = off). */
   assumeBelow: number;
@@ -45,7 +47,7 @@ export const DEFAULT_CONFIG: DetectorConfig = {
   octaveGainDb: [6, 6, 3, 0, 0, 0, 0, 0, 0],
   presentDb: 10,
   riseDb: 6,
-  chordWindowSec: 0.25,
+  chordWindowSec: 0.6,
   assumeBelow: 0,
 };
 
@@ -58,6 +60,8 @@ export interface Expectation {
 
 export type AnalyzerEvent =
   | { type: 'match'; id: number; pitches: number[]; time: number; firstStrike: number }
+  /** Some notes of the chord have been heard (not all yet). */
+  | { type: 'progress'; id: number; got: number[] }
   | { type: 'strike'; pitch: number; time: number; rise: number; level: number }
   | { type: 'onset'; time: number; strength: number }
   | { type: 'noise'; floor: Float32Array; levelDb: number };
@@ -75,6 +79,7 @@ export interface FrameInfo {
 
 const WARMUP_FRAMES = 40;
 const EARLY_GRACE = 0.15;
+const FRESH = 0.2; // a key press is checked within this many seconds of happening
 const octaveIndex = (i: number) => Math.floor((i + LOW_PITCH) / 12) - 1;
 const REFRACTORY = 0.12;
 const ECHO_WINDOW = 0.25;
@@ -102,6 +107,7 @@ export class Analyzer {
   private floor3: Float32Array;
   private riseNow = new Float32Array(NP);
   private pv = new Float32Array(NP * K); // this frame's strength per key per overtone
+  private pvHist = new Float32Array(HIST * NP * K);
   private pf = new Float32Array(NP * K); // overtone frequencies
   private hBase = new Float32Array(NP);
   private oBase = new Float32Array(NP);
@@ -122,7 +128,7 @@ export class Analyzer {
   private fluxHist: number[] = [];
   private lastOnset = -1;
   private synthNotes: { pitch: number; time: number }[] = [];
-  private exp: (Expectation & { required: number[]; done: boolean }) | null = null;
+  private exp: (Expectation & { required: number[]; done: boolean; got: Map<number, number> }) | null = null;
   private lastAccept = -Infinity;
   private noise: { framesLeft: number; sum: Float64Array; n: number; rmsSum: number } | null = null;
   private pitchDetector: PitchDetector<Float32Array>;
@@ -194,7 +200,7 @@ export class Analyzer {
       return;
     }
     const required = this.cfg.assumeBelow > 0 ? e.pitches.filter((p) => p >= this.cfg.assumeBelow) : [...e.pitches];
-    this.exp = { ...e, required, done: false };
+    this.exp = { ...e, required, done: false, got: new Map() };
   }
 
   /** Tell the listener the app's own speaker is playing a note (so it can ignore it). */
@@ -366,6 +372,7 @@ export class Analyzer {
         if (best > 60) best = 60;
         if (best < 0) best = 0;
         this.pv[i * K + k] = best;
+        this.pvHist[(slot * NP + i) * K + k] = best;
         hs += best * this.weights[k];
         hw += this.weights[k];
         // Odd overtones (1st, 3rd, 5th) decide "was it just pressed". Below
@@ -389,14 +396,7 @@ export class Analyzer {
 
     // How much each key has jumped over the last ~130 ms.
     if (this.frames >= RISE_LOOKBACK) {
-      for (let i = 0; i < NP; i++) {
-        let min = Infinity;
-        for (let j = 1; j <= RISE_LOOKBACK; j++) {
-          const v = this.O[((slot - j + HIST) % HIST) * NP + i];
-          if (v < min) min = v;
-        }
-        this.riseNow[i] = this.O[slot * NP + i] - min;
-      }
+      for (let i = 0; i < NP; i++) this.riseNow[i] = this.jump(i, RISE_LOOKBACK);
     }
 
     // Strikes: a sudden jump in a key's odd overtones while it's clearly
@@ -407,10 +407,11 @@ export class Analyzer {
         const o = this.O[slot * NP + i];
         const h = this.H[slot * NP + i];
         const g = gain[octaveIndex(i)] ?? 0;
-        if (h < this.cfg.presentDb - g) continue;
         // After a strike, a key must fade a little (2 dB from its peak) before
         // it can strike again, so one press that keeps swelling for a few
         // frames is never counted twice. Then look back only to that point.
+        // (Checked before the loudness test: a key that fades right out must
+        // still re-arm, or its next real press would be ignored.)
         if (!this.armed[i]) {
           if (o > this.peak[i]) this.peak[i] = o;
           if (o < this.peak[i] - 2) {
@@ -419,14 +420,10 @@ export class Analyzer {
           }
           continue;
         }
+        if (h < this.cfg.presentDb - g) continue;
         const look = Math.min(RISE_LOOKBACK, this.frames - this.armedFrame[i]);
         if (look < 1) continue;
-        let min = Infinity;
-        for (let j = 1; j <= look; j++) {
-          const v = this.O[((slot - j + HIST) % HIST) * NP + i];
-          if (v < min) min = v;
-        }
-        const rise = o - min;
+        const rise = this.jump(i, look, (this.cfg.presentDb - g) * 0.8);
         if (rise >= this.cfg.riseDb && t - this.lastStrike[i] > REFRACTORY) {
           this.lastStrike[i] = t;
           this.armed[i] = 0;
@@ -452,6 +449,36 @@ export class Analyzer {
     this.last.rmsDb = this.rmsDb(1024);
 
     this.checkExpectation(t, out);
+  }
+
+  /**
+   * How much a key jumped over the last `look` frames: the average of its two
+   * biggest odd-overtone jumps. Judging overtones one by one means a single
+   * overtone already filled by another ringing note (A3's 3rd = E5) can't
+   * hide a real key press.
+   */
+  private jump(i: number, look: number, minLevel = -Infinity): number {
+    const slot = (this.histPos - 0 + HIST) % HIST; // current frame (histPos not yet advanced)
+    let a = -Infinity;
+    let b = -Infinity;
+    for (const k of [0, 2, 4]) {
+      if (this.ranges[(i * K + k) * 2] < 0) continue;
+      if (k === 0 && this.pf[i * K] < 80) continue;
+      const now = this.pvHist[(slot * NP + i) * K + k];
+      if (now < minLevel) continue; // only overtones that are clearly sounding count
+      let min = Infinity;
+      for (let j = 1; j <= look; j++) {
+        const v = this.pvHist[(((slot - j + HIST) % HIST) * NP + i) * K + k];
+        if (v < min) min = v;
+      }
+      const r = now - min;
+      if (r > a) {
+        b = a;
+        a = r;
+      } else if (r > b) b = r;
+    }
+    if (a === -Infinity) return 0;
+    return b === -Infinity ? a : (a + b) / 2;
   }
 
   private floorAt(b: number): number {
@@ -510,6 +537,33 @@ export class Analyzer {
     return this.pv[i * K] >= this.cfg.presentDb * 0.6;
   }
 
+  /**
+   * The octave above shares only this key's even overtones (2nd, 4th, 6th).
+   * A real note has odd and even overtones of similar strength; if the even
+   * ones are far stronger, what was played is the octave above.
+   */
+  private isReallyOctaveAbove(p: number, allowed: number[]): boolean {
+    if (allowed.includes(p + 12)) return false;
+    const i = p - LOW_PITCH;
+    if (this.pf[i * K] < 80) return false; // phone mics barely hear the bass fundamental
+    let odd = 0;
+    let no = 0;
+    let even = 0;
+    let ne = 0;
+    for (let k = 0; k < K; k++) {
+      if (this.ranges[(i * K + k) * 2] < 0) continue;
+      if (k % 2 === 0) {
+        odd += this.pv[i * K + k];
+        no++;
+      } else {
+        even += this.pv[i * K + k];
+        ne++;
+      }
+    }
+    if (!no || !ne) return false;
+    return even / ne - odd / no > 15;
+  }
+
   /** Is this strike really an overtone of a lower key struck at the same moment? */
   private isOvertoneOfLower(pitch: number, time: number, allowed: number[]): boolean {
     const now = (p: number) => this.H[((this.histPos - 1 + HIST) % HIST) * NP + (p - LOW_PITCH)];
@@ -566,32 +620,25 @@ export class Analyzer {
         firstStrike = any;
       }
     } else {
-      const times: number[] = [];
+      // Confirm each wanted note while its key press is fresh (so the checks
+      // see what else was struck at that moment), then remember it. A chord
+      // can arrive in any order, e.g. left hand first, then right.
+      let changed = false;
       for (const p of e.required) {
-        // Must be stronger than the keys either side (unless they're wanted too):
-        // neighbouring keys leak into each other's overtones.
-        if (!this.hasFundamental(p)) break;
-        let found = -1;
+        if (e.got.has(p) || !this.hasFundamental(p) || this.isReallyOctaveAbove(p, e.pitches)) continue;
         for (let j = this.strikes.length - 1; j >= 0; j--) {
           const s = this.strikes[j];
+          if (s.time < t - FRESH) break;
           if (s.pitch !== p || s.time < from) continue;
           if (!this.dominates(p, s.time, e.pitches)) continue;
           if (this.isEcho(p, s.time) || this.isOvertoneOfLower(p, s.time, e.pitches)) continue;
-          found = s.time;
+          e.got.set(p, s.time);
+          changed = true;
           break;
         }
-        if (found < 0) break;
-        times.push(found);
       }
-      if (times.length === e.required.length) {
-        const lo = Math.min(...times);
-        const hi = Math.max(...times);
-        if (hi - lo <= this.cfg.chordWindowSec) {
-          ok = true;
-          firstStrike = lo;
-        }
-      } else if (e.required.length === 1) {
-        // One-note fallback: a clear single pitch right after a key press.
+      // One-note fallback: a clear single pitch right after a key press.
+      if (e.required.length === 1 && !e.got.size) {
         const p = e.required[0];
         const onset = this.onsets.find((x) => x >= from && t - x < 0.3);
         const audible =
@@ -599,10 +646,26 @@ export class Analyzer {
         if (onset !== undefined && audible && this.last.clarity >= 0.93 && this.last.freq > 0) {
           const cents = 1200 * Math.log2(this.last.freq / this.freqOf(p));
           if (Math.abs(cents) <= 40 && !this.isEcho(p, onset)) {
-            ok = true;
-            firstStrike = onset;
+            e.got.set(p, onset);
+            changed = true;
           }
         }
+      }
+      // Notes heard too long before the latest one no longer count together.
+      if (e.got.size > 1) {
+        const latest = Math.max(...e.got.values());
+        for (const [p, at] of e.got) {
+          if (latest - at > this.cfg.chordWindowSec) {
+            e.got.delete(p);
+            changed = true;
+          }
+        }
+      }
+      if (e.got.size === e.required.length) {
+        ok = true;
+        firstStrike = Math.min(...e.got.values());
+      } else if (changed) {
+        out.push({ type: 'progress', id: e.id, got: [...e.got.keys()] });
       }
     }
 

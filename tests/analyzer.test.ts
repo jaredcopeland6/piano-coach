@@ -94,8 +94,8 @@ describe('expected-note verification', () => {
   });
 
   it('can assume low notes instead of requiring them', () => {
-    // Bass note so quiet it can't be heard; with assumeBelow it isn't needed.
-    const sig = scene(1.5, [[A1, 0.5, { amp: 0.002 }], [E4, 0.5]]);
+    // The low note isn't played at all; with assumeBelow it isn't needed.
+    const sig = scene(1.5, [[E4, 0.5]]);
     expect(run(sig, { expect: { pitches: [A1, E4], at: 0.2 } }).matches).toHaveLength(0);
     expect(run(sig, { expect: { pitches: [A1, E4], at: 0.2 }, cfg: { assumeBelow: 40 } }).matches).toHaveLength(1);
   });
@@ -148,5 +148,94 @@ describe('WAV files', () => {
     expect(back.sampleRate).toBe(SR);
     expect(back.samples.length).toBe(sig.length);
     expect(Math.abs(back.samples[5000] - sig[5000])).toBeLessThan(1e-4);
+  });
+});
+
+describe('both hands', () => {
+  const C2 = 36, F3 = 53, G3 = 55, A3 = 57, E5 = 76, C6 = 84;
+
+  it('hears a left-hand chord with a right-hand melody note', () => {
+    const { matches } = run(scene(1.6, [[C3, 0.5], [G3, 0.5], [E5, 0.52]]), { expect: { pitches: [C3, G3, E5], at: 0.2 } });
+    expect(matches).toHaveLength(1);
+    expect(matches[0].time - 0.5).toBeLessThan(0.15);
+  });
+
+  it('waits for the left hand if only the right hand plays', () => {
+    const { matches, events } = run(scene(1.6, [[E5, 0.5]]), { expect: { pitches: [C3, G3, E5], at: 0.2 } });
+    expect(matches).toHaveLength(0);
+    // …but reports the right-hand note as heard, so the screen can tick it off.
+    const progress = events.filter((e) => e.type === 'progress');
+    expect(progress.length).toBeGreaterThan(0);
+    expect(progress.at(-1)).toMatchObject({ got: [E5] });
+  });
+
+  it('accepts hands that arrive slightly apart (left, then right 0.4 s later)', () => {
+    const { matches } = run(scene(2, [[C3, 0.5], [G3, 0.5], [E5, 0.9]]), { expect: { pitches: [C3, G3, E5], at: 0.2 } });
+    expect(matches).toHaveLength(1);
+    expect(matches[0].time).toBeGreaterThan(0.9);
+  });
+
+  it('but not when they are too far apart for the chord setting', () => {
+    const { matches } = run(scene(2.2, [[C3, 0.5], [G3, 0.5], [E5, 1.6]]), {
+      expect: { pitches: [C3, G3, E5], at: 0.2 },
+      cfg: { chordWindowSec: 0.6 },
+    });
+    expect(matches).toHaveLength(0);
+  });
+
+  it('hears an octave in the left hand plus the same note two octaves up', () => {
+    const { matches } = run(scene(1.6, [[C2, 0.5], [C3, 0.5], [C5, 0.5]]), { expect: { pitches: [C2, C3, C5], at: 0.2 } });
+    expect(matches).toHaveLength(1);
+  });
+
+  it('hears a new chord while the previous one still rings on the pedal', () => {
+    const sig = scene(2.4, [
+      [C3, 0.2, { duration: 2.2 }],
+      [G3, 0.2, { duration: 2.2 }],
+      [E5, 0.2, { duration: 2.2 }],
+      [F3, 1.2],
+      [A3, 1.2],
+      [C6, 1.22],
+    ]);
+    const early = run(sig, { expect: { pitches: [F3, A3, C6], at: 0.6 } });
+    expect(early.matches).toHaveLength(1);
+    expect(early.matches[0].time).toBeGreaterThan(1.2);
+    expect(early.matches[0].time - 1.2).toBeLessThan(0.15);
+  });
+
+  it('a chord already ringing does not count as played again', () => {
+    const sig = scene(2.4, [[C3, 0.2, { duration: 2.2 }], [G3, 0.2, { duration: 2.2 }], [E5, 0.2, { duration: 2.2 }]]);
+    expect(run(sig, { expect: { pitches: [C3, G3, E5], at: 0.8 } }).matches).toHaveLength(0);
+  });
+
+  it('assumed low notes: only the right hand is needed', () => {
+    const sig = scene(1.6, [[E5, 0.5]]);
+    expect(run(sig, { expect: { pitches: [C2, E5], at: 0.2 }, cfg: { assumeBelow: 40 } }).matches).toHaveLength(1);
+  });
+});
+
+describe('regressions', () => {
+  it('a key whose overtone-"ghost" press fades out still hears its real press later', () => {
+    // C3's 5th overtone sits on E5, so C3 can make E5 look pressed; E5's
+    // real press 0.4 s later must still count (bug found in browser testing).
+    const sig = silence(2.4);
+    addNoise(sig, 0.003);
+    const osc = (midi: number, at: number) => {
+      const f0 = 440 * 2 ** ((midi - 69) / 12);
+      const s0 = Math.round(at * SR);
+      for (let k = 1; k <= 6; k++) {
+        const ph = (k * 2.3 + midi) % 6.28; // arbitrary phases, like free-running oscillators
+        for (let i = 0; s0 + i < sig.length; i++) {
+          const t = i / SR;
+          sig[s0 + i] += (0.1 / k) * Math.min(1, t / 0.004) * Math.exp((-t * Math.log(100)) / 1.5) * Math.sin(2 * Math.PI * f0 * k * t + ph);
+        }
+      }
+    };
+    osc(48, 0.8);
+    osc(55, 0.8);
+    osc(76, 1.2);
+    const { matches } = run(sig, { expect: { pitches: [48, 55, 76], at: 0.1 } });
+    expect(matches).toHaveLength(1);
+    expect(matches[0].time).toBeGreaterThan(1.2);
   });
 });
