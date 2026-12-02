@@ -23,6 +23,13 @@ export class WaitController {
   heard = new Set<number>();
   stats: WaitStats = { hits: 0, lastWait: 0 };
   onChange: (() => void) | null = null;
+  /** Called when you play a step, with the clock time you started playing it. */
+  onStep: ((step: Step, at: number) => void) | null = null;
+  /**
+   * If you play ahead by no more than this many beats, don't jump the song
+   * to you; let something else (FOLLOW mode) glide it there. 0 = always jump.
+   */
+  glideBeats = 0;
 
   constructor(
     private t: Transport,
@@ -38,7 +45,7 @@ export class WaitController {
         else if (e === 'end') this.det.expect(null);
       }),
       det.on((ev) => {
-        if (ev.type === 'match' && ev.id === this.id) this.onMatch();
+        if (ev.type === 'match' && ev.id === this.id) this.onMatch(ev.firstStrike);
         if (ev.type === 'progress' && ev.id === this.id) {
           this.heard = new Set(ev.got);
           this.onChange?.();
@@ -80,7 +87,7 @@ export class WaitController {
     this.onChange?.();
   }
 
-  private onMatch() {
+  private onMatch(at: number) {
     const s = this.current;
     if (!s) return;
     if (!this.t.isPlaying) {
@@ -90,9 +97,12 @@ export class WaitController {
     }
     const reachedAt = this.t.isWaiting ? this.armedAt : this.now();
     this.stats = { hits: this.stats.hits + 1, lastWait: Math.max(0, this.now() - reachedAt) };
-    // Played ahead of the song: catch up to you.
-    if (this.t.beat() < s.beat - 1e-6) this.t.jump(s.beat);
+    // Played ahead of the song: catch up to you (jump, unless it's close
+    // enough to glide).
+    const behind = s.beat - this.t.beat();
+    if (behind > 1e-6 && behind > this.glideBeats) this.t.jump(s.beat);
     this.idx++;
     this.arm();
+    this.onStep?.(s, Math.min(at, this.now()));
   }
 }
