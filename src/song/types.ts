@@ -24,6 +24,8 @@ export interface MeasureInfo {
   number: string;
   /** 1 the first time this printed measure is played, 2 on the repeat, … */
   pass: number;
+  /** Position of this measure in the file (MusicXML), before repeats are unrolled. */
+  source?: number;
   startBeat: number;
   beats: number;
 }

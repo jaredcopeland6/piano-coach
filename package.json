@@ -16,6 +16,7 @@
     "fflate": "^0.8.3",
     "fft.js": "^4.0.4",
     "idb": "^8.0.4",
+    "opensheetmusicdisplay": "2.3.1",
     "pitchy": "^4.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

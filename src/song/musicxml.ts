@@ -134,7 +134,7 @@ export function parseMusicXml(text: string, fileName: string, splitPoint = MIDDL
     const m = measures[mi];
     const pass = (passes.get(mi) ?? 0) + 1;
     passes.set(mi, pass);
-    infos.push({ index, number: m.number, pass, startBeat: beat, beats: m.length });
+    infos.push({ index, number: m.number, pass, source: mi, startBeat: beat, beats: m.length });
     for (const t of m.tempos) tempos.push({ beat: beat + t.at, bpm: t.bpm });
     for (const n of m.notes) {
       notes.push({
