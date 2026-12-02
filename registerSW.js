@@ -1,1 +1,0 @@
-if('serviceWorker' in navigator) {window.addEventListener('load', () => {navigator.serviceWorker.register('/piano-coach/sw.js', { scope: '/piano-coach/' })})}
