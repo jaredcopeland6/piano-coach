@@ -12,8 +12,15 @@ export interface LoopPref {
 }
 
 export interface SongPrefs {
-  /** "listen" = plays by itself; "wait" = stops at each note until you play it. */
-  mode: 'listen' | 'wait';
+  /**
+   * listen = plays by itself · wait = stops at each note until you play it ·
+   * follow = moves at your tempo · tempo = fixed tempo, scored, doesn't wait.
+   */
+  mode: 'listen' | 'wait' | 'follow' | 'tempo';
+  /** TEMPO mode: one measure of clicks before starting. */
+  countIn: boolean;
+  /** TEMPO mode loops: slow down after a rough pass, back up after clean ones. */
+  autoSpeed: boolean;
   speed: number;
   practice: 'L' | 'R' | 'both';
   hear: Record<Hand, boolean>;
@@ -26,6 +33,8 @@ export interface SongPrefs {
 
 export const DEFAULT_PREFS: SongPrefs = {
   mode: 'listen',
+  countIn: true,
+  autoSpeed: true,
   speed: 0.6,
   practice: 'both',
   hear: { L: true, R: true },

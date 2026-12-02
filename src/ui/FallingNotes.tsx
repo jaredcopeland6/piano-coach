@@ -15,6 +15,8 @@ interface Props {
   /** Read every frame: keys WAIT mode is waiting for, and keys just heard. */
   getWaiting?: () => number[];
   getHeard?: () => Map<number, number>;
+  getFlashes?: () => Map<number, { hit: boolean; fresh: number }>;
+  metronome?: boolean;
 }
 
 function readPalette(): Palette {
@@ -95,6 +97,8 @@ export function FallingNotes(props: Props) {
         loop,
         waiting: p.getWaiting?.() ?? [],
         heard: p.getHeard?.() ?? new Map(),
+        flashes: p.getFlashes?.() ?? new Map(),
+        metronome: !!p.metronome,
         palette,
       });
       raf = requestAnimationFrame(frame);

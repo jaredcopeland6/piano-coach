@@ -20,8 +20,12 @@ Live: https://jaredcopeland6.github.io/piano-coach/
   and each note gets a tick as it's heard. Low notes can be "assumed".
   Recordings named after their notes (`C3+G3+E5__x.wav`) in
   `tests/fixtures/recorded/` become tests automatically.
-- M4: FOLLOW mode and TEMPO mode (with auto-slowdown after repeated misses).
-  M5: MIDI keyboards (not on iPhone), progress per measure, polish.
+- **M4 (done):** a mode picker with four modes. **Follow**: the song keeps
+  moving at your tempo, learned from your playing, speeding up and slowing
+  down with you and never running ahead. **Tempo**: fixed speed, count-in,
+  visual metronome, each note scored hit/miss with timing, a score per loop
+  pass, and automatic slowdown after a rough pass (back up after clean ones).
+- M5: MIDI keyboards (not on iPhone), progress per measure, polish.
 
 Known limit: when two notes share almost all their overtones (an octave, or
 a note and the 12th above), playing only the lower one can count both.

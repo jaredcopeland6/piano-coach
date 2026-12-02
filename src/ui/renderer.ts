@@ -1,7 +1,7 @@
 // Draws one frame of the falling-notes view onto a canvas.
 // Pure drawing: everything it needs comes in through `FrameState`.
 
-import { measureLabel, noteLabel, type Hand, type MeasureInfo, type NoteEvent } from '../song/types';
+import { measureIndexAt, measureLabel, noteLabel, type Hand, type MeasureInfo, type NoteEvent } from '../song/types';
 import { lowerBound } from '../engine/player';
 import type { KeyLayout } from './keyboardLayout';
 
@@ -38,6 +38,10 @@ export interface FrameState {
   waiting: number[];
   /** Keys the microphone just heard, with how fresh (1 = now, 0 = faded). */
   heard: Map<number, number>;
+  /** TEMPO mode: keys to flash green (hit) or red (missed), with freshness 0–1. */
+  flashes: Map<number, { hit: boolean; fresh: number }>;
+  /** Show the beat dots (a visual metronome). */
+  metronome: boolean;
   palette: Palette;
 }
 
@@ -140,6 +144,18 @@ export function drawFrame(ctx: CanvasRenderingContext2D, s: FrameState) {
 
   drawKeyboard(ctx, s, hitY, sounding);
 
+  // Hit / miss flashes (TEMPO mode).
+  for (const [p, f] of s.flashes) {
+    const k = layout.key(p);
+    if (!k || f.fresh <= 0) continue;
+    ctx.globalAlpha = 0.75 * f.fresh;
+    ctx.fillStyle = f.hit ? '#7ad69a' : '#ef6b6b';
+    ctx.fillRect(k.x + 1, hitY, k.w - 2, k.black ? s.keyboardH * 0.62 : s.keyboardH);
+    ctx.globalAlpha = 1;
+  }
+
+  if (s.metronome) drawMetronome(ctx, s, hitY);
+
   // Waiting: pulsing ring on the keys to play.
   if (s.waiting.length) {
     const pulse = 0.55 + 0.45 * Math.sin(performance.now() / 160);
@@ -166,6 +182,34 @@ export function drawFrame(ctx: CanvasRenderingContext2D, s: FrameState) {
     ctx.beginPath();
     ctx.arc(k.x + k.w / 2, y, r, 0, Math.PI * 2);
     ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** Beat dots at the top right: the current beat lights up, the first beat of the measure is bigger. */
+function drawMetronome(ctx: CanvasRenderingContext2D, s: FrameState, hitY: number) {
+  const m = s.measures[measureIndexAt(s.measures, s.beat)];
+  if (!m) return;
+  const count = Math.max(1, Math.min(12, Math.round(m.beats)));
+  const into = s.beat - m.startBeat;
+  const cur = Math.min(count - 1, Math.max(0, Math.floor(into + 1e-6)));
+  const pulse = Math.max(0, 1 - (into - cur) * 2.5); // bright on the beat, fades fast
+  const gap = 22;
+  const x0 = s.width - 18 - (count - 1) * gap;
+  for (let i = 0; i < count; i++) {
+    const r = i === 0 ? 8 : 6;
+    ctx.beginPath();
+    ctx.arc(x0 + i * gap, 22, r, 0, Math.PI * 2);
+    ctx.fillStyle = i === cur ? s.palette.hitLine : s.palette.measureLine;
+    ctx.globalAlpha = i === cur ? 0.35 + 0.65 * pulse : 1;
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // The hit line glows on each beat too.
+  if (pulse > 0) {
+    ctx.globalAlpha = pulse * (cur === 0 ? 0.9 : 0.5);
+    ctx.fillStyle = s.palette.hitLine;
+    ctx.fillRect(0, hitY - 5, s.width, 5);
     ctx.globalAlpha = 1;
   }
 }

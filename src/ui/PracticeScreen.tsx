@@ -4,6 +4,8 @@ import { applyListenSettings, mic, tap } from '../audio/detectors';
 import type { NoteDetector } from '../audio/NoteDetector';
 import { synth } from '../audio/synth';
 import { Player } from '../engine/player';
+import { FollowController } from '../engine/followMode';
+import { autoSpeed, TempoController } from '../engine/tempoMode';
 import { WaitController } from '../engine/waitMode';
 import { TempoMap } from '../engine/tempoMap';
 import { Transport } from '../engine/transport';
@@ -25,6 +27,13 @@ import { CHORD_WINDOWS, stepAssume } from './listenUtils';
 import { useWakeLock } from './useWakeLock';
 
 const HANDS: Record<SongPrefs['practice'], Hand[]> = { L: ['L'], R: ['R'], both: ['L', 'R'] };
+
+const MODES: { id: SongPrefs['mode']; name: string; desc: string }[] = [
+  { id: 'listen', name: 'Listen', desc: 'Plays the song for you. Not listening to you.' },
+  { id: 'wait', name: 'Wait', desc: 'Stops at each note until you play it. No time pressure.' },
+  { id: 'follow', name: 'Follow', desc: 'Keeps moving at your tempo: speeds up and slows down with you, never runs ahead.' },
+  { id: 'tempo', name: 'Tempo', desc: "Steady tempo with a metronome. Scores each note; doesn't wait." },
+];
 
 export function PracticeScreen({ songId, onBack, onSetup }: { songId: string; onBack: () => void; onSetup: () => void }) {
   const [song, setSong] = useState<Song | null>(null);
@@ -75,8 +84,15 @@ function Practice({
   const [prefs, setPrefsState] = useState(initial);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
-  const [panel, setPanel] = useState<'none' | 'loop' | 'settings'>('none');
-  const [hud, setHud] = useState({ measure: 0, playing: false, loopCount: 0, next: '', waiting: '' });
+  const [panel, setPanel] = useState<'none' | 'loop' | 'settings' | 'mode'>('none');
+  const [hud, setHud] = useState({ measure: 0, playing: false, loopCount: 0, next: '', waiting: '', speed: 0, score: '' });
+  const [toast, setToast] = useState<string | null>(null);
+  const [countIn, setCountIn] = useState<number | null>(null);
+  const countInTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const followRef = useRef<FollowController | null>(null);
+  const tempoRef = useRef<TempoController | null>(null);
+  const flashesRef = useRef(new Map<number, { hit: boolean; at: number }>());
+  const cleanStreak = useRef(0);
   const [listen, setListen] = useState<ListenSettings | null>(null);
   const listenRef = useRef(listen);
   listenRef.current = listen;
@@ -96,9 +112,16 @@ function Practice({
   }, [song]);
   useEffect(() => () => player.dispose(), [player]);
 
+  // The speed slider: in FOLLOW mode it's where the tempo estimate starts;
+  // otherwise it's the speed.
+  useEffect(() => {
+    if (followRef.current) followRef.current.userSpeed = prefs.speed;
+    else transport.setSpeed(prefs.speed);
+    cleanStreak.current = 0;
+  }, [prefs.speed, prefs.mode, transport]);
+
   // Apply preferences to the engine, and save them (shortly after changes stop).
   useEffect(() => {
-    transport.setSpeed(prefs.speed);
     player.hear = prefs.hear;
     const id = setTimeout(() => savePrefs(song.id, { ...prefs, position: transport.beat() }), 400);
     return () => clearTimeout(id);
@@ -133,15 +156,60 @@ function Practice({
 
   const steps = useMemo(() => ({ L: buildSteps(song.notes, ['L']), R: buildSteps(song.notes, ['R']) }), [song]);
 
-  // WAIT mode: which "ears" to use (microphone, or on-screen keys for testing).
-  const detector: NoteDetector | null = prefs.mode === 'wait' && listen ? (listen.input === 'tap' ? tap : mic) : null;
+  // WAIT/FOLLOW/TEMPO: which "ears" to use (microphone, or on-screen keys for testing).
+  const listening = prefs.mode !== 'listen';
+  const detector: NoteDetector | null = listening && listen ? (listen.input === 'tap' ? tap : mic) : null;
   const detectorRef = useRef(detector);
   detectorRef.current = detector;
 
   useEffect(() => {
     if (!detector) return;
-    const w = new WaitController(transport, detector, buildSteps(song.notes, HANDS[prefs.practice]), () => synth.now());
-    waitRef.current = w;
+    const practiceSteps = buildSteps(song.notes, HANDS[prefs.practice]);
+    const now = () => synth.now();
+    let dispose: () => void;
+    if (prefs.mode === 'tempo') {
+      const c = new TempoController(transport, detector, practiceSteps, now);
+      tempoRef.current = c;
+      transport.setSpeed(prefsRef.current.speed);
+      c.onJudge = (j) => {
+        for (const n of j.step.notes) flashesRef.current.set(n.pitch, { hit: j.hit, at: performance.now() });
+      };
+      c.onPass = (pass) => {
+        const total = pass.hits + pass.misses;
+        const pct = Math.round((pass.hits / total) * 100);
+        const timing =
+          pass.hits < 3 || Math.abs(pass.avgOffset) < 0.04 ? '' : pass.avgOffset < 0 ? ' · a little early' : ' · a little late';
+        let msg = `Pass: ${pass.hits}/${total} (${pct}%)${timing}`;
+        if (transport.loop && prefsRef.current.autoSpeed) {
+          const r = autoSpeed(pass, transport.speed, prefsRef.current.speed, cleanStreak.current);
+          cleanStreak.current = r.cleanStreak;
+          if (r.speed !== transport.speed) transport.setSpeed(r.speed);
+          if (r.note) msg += ` — ${r.note}`;
+        }
+        setToast(msg);
+      };
+      dispose = () => {
+        c.dispose();
+        tempoRef.current = null;
+      };
+    } else if (prefs.mode === 'follow') {
+      const f = new FollowController(transport, detector, practiceSteps, now, { startSpeed: prefsRef.current.speed });
+      followRef.current = f;
+      waitRef.current = f.wait;
+      dispose = () => {
+        f.dispose();
+        followRef.current = null;
+        waitRef.current = null;
+        transport.setSpeed(prefsRef.current.speed);
+      };
+    } else {
+      const w = new WaitController(transport, detector, practiceSteps, now);
+      waitRef.current = w;
+      dispose = () => {
+        w.dispose();
+        waitRef.current = null;
+      };
+    }
     // Tell the listener what the app's own speaker plays, so it isn't mistaken for you.
     player.onSchedule = (p, t) => detector.synthNote(p, t);
     const off = detector.on((e) => {
@@ -149,11 +217,20 @@ function Practice({
     });
     return () => {
       off();
-      w.dispose();
-      waitRef.current = null;
+      dispose();
       player.onSchedule = null;
     };
-  }, [detector, prefs.practice, song, transport, player]);
+  }, [detector, prefs.mode, prefs.practice, song, transport, player]);
+
+  // Leaving the screen mid count-in: stop its timers.
+  useEffect(() => () => countInTimers.current.forEach(clearTimeout), []);
+
+  // Pass scores fade after a few seconds.
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(id);
+  }, [toast]);
 
   // Turn the microphone off when leaving WAIT mode or this screen.
   useEffect(
@@ -170,7 +247,10 @@ function Practice({
       const measure = measureIndexAt(song.measures, beat);
       const next = (['R', 'L'] as const)
         .map((h) => {
-          const s = steps[h].find((x) => x.beat >= beat - 1e-3);
+          // Next note; when looping, past the loop's end means back to its start.
+          const loop = transport.loop;
+          let s = steps[h].find((x) => x.beat >= beat - 1e-3);
+          if (loop && (!s || s.beat >= loop.end - 1e-6)) s = steps[h].find((x) => x.beat >= loop.start - 1e-6);
           return `${h}:${s ? s.notes.map(noteLabel).join(' ') : '—'}`;
         })
         .join('|');
@@ -183,14 +263,19 @@ function Practice({
               .map((n) => `${n.hand}:${noteLabel(n)}:${below && n.pitch < below ? 'assumed' : w.heard.has(n.pitch) ? 'got' : 'need'}`)
               .join('|')
           : '';
+      const speed = Math.round(transport.speed * 100);
+      const c = tempoRef.current;
+      const score = c ? `✓ ${c.stats.hits}  ✗ ${c.stats.misses}` : '';
       setHud((h) =>
         h.measure === measure &&
         h.playing === transport.isPlaying &&
         h.loopCount === transport.loopCount &&
         h.next === next &&
-        h.waiting === waiting
+        h.waiting === waiting &&
+        h.speed === speed &&
+        h.score === score
           ? h
-          : { measure, playing: transport.isPlaying, loopCount: transport.loopCount, next, waiting },
+          : { measure, playing: transport.isPlaying, loopCount: transport.loopCount, next, waiting, speed, score },
       );
       setSoundStatus(synth.status);
     }, 100);
@@ -206,7 +291,37 @@ function Practice({
 
   useWakeLock(true);
 
+  const cancelCountIn = () => {
+    countInTimers.current.forEach(clearTimeout);
+    countInTimers.current = [];
+    setCountIn(null);
+  };
+
+  /** One measure of clicks (and a big countdown) before TEMPO mode starts. */
+  const runCountIn = (then: () => void) => {
+    const beat = transport.beat();
+    const m = song.measures[measureIndexAt(song.measures, beat)];
+    const count = Math.max(2, Math.min(6, Math.round(m?.beats ?? 4)));
+    const secPerBeat = 60 / (transport.map.bpmAt(beat) * transport.speed);
+    const t0 = synth.now() + 0.1;
+    for (let i = 0; i < count; i++) {
+      synth.play(i === 0 ? 96 : 89, 0.08, t0 + i * secPerBeat, 0.9);
+      countInTimers.current.push(setTimeout(() => setCountIn(count - i), 100 + i * secPerBeat * 1000));
+    }
+    countInTimers.current.push(
+      setTimeout(() => {
+        setCountIn(null);
+        countInTimers.current = [];
+        then();
+      }, 100 + count * secPerBeat * 1000),
+    );
+  };
+
   const togglePlay = useCallback(() => {
+    if (countInTimers.current.length) {
+      cancelCountIn();
+      return;
+    }
     if (transport.isPlaying) {
       transport.pause();
       savePrefs(song.id, { ...prefsRef.current, position: transport.beat() });
@@ -222,7 +337,8 @@ function Practice({
     Promise.all(starts)
       .then(() => {
         setSoundStatus(synth.status);
-        transport.play();
+        if (prefsRef.current.mode === 'tempo' && prefsRef.current.countIn) runCountIn(() => transport.play());
+        else transport.play();
       })
       .catch((err) => setMicError(err instanceof Error ? err.message : String(err)));
   }, [transport, song.id, listen]);
@@ -236,23 +352,41 @@ function Practice({
     synth.start().then(() => synth.play(pitch, 0.8, synth.now()));
   }, []);
 
-  const toggleMode = () => {
+  const setMode = (mode: SongPrefs['mode']) => {
     transport.pause();
-    if (prefs.mode === 'wait') {
-      update({ mode: 'listen', hear: prefs.practice === 'both' ? { L: true, R: true } : prefs.hear });
-      return;
-    }
-    // In WAIT mode the app plays only the hand you're not practicing.
+    cancelCountIn();
     const p = prefs.practice;
-    update({ mode: 'wait', hear: p === 'both' ? { L: false, R: false } : { L: p === 'R', R: p === 'L' } });
+    // While it listens to you, the app plays only the hand you're not
+    // practicing (both hands: silent). In Listen mode it plays everything.
+    const hear =
+      mode === 'listen'
+        ? p === 'both'
+          ? { L: true, R: true }
+          : prefs.hear
+        : p === 'both'
+          ? { L: false, R: false }
+          : { L: p === 'R', R: p === 'L' };
+    update({ mode, hear });
   };
 
   const getWaiting = useCallback(() => {
+    const c = tempoRef.current;
+    if (c) return c.current ? c.current.notes.map((n) => n.pitch).filter((p) => !c.heard.has(p)) : [];
     const w = waitRef.current;
     if (!transport.isWaiting || !w?.current) return [];
     const below = listenRef.current?.config.assumeBelow ?? 0;
     return w.current.notes.map((n) => n.pitch).filter((p) => !w.heard.has(p) && !(below && p < below));
   }, [transport]);
+  const getFlashes = useCallback(() => {
+    const now = performance.now();
+    const out = new Map<number, { hit: boolean; fresh: number }>();
+    for (const [p, f] of flashesRef.current) {
+      const fresh = 1 - (now - f.at) / 450;
+      if (fresh > 0) out.set(p, { hit: f.hit, fresh });
+      else flashesRef.current.delete(p);
+    }
+    return out;
+  }, []);
   const getHeard = useCallback(() => {
     const now = performance.now();
     const out = new Map<number, number>();
@@ -271,7 +405,7 @@ function Practice({
       // everything, so the app is silent; otherwise it plays everything.
       hear:
         practice === 'both'
-          ? { L: prefs.mode !== 'wait', R: prefs.mode !== 'wait' }
+          ? { L: prefs.mode === 'listen', R: prefs.mode === 'listen' }
           : { L: practice === 'R', R: practice === 'L' },
     });
 
@@ -291,12 +425,11 @@ function Practice({
         </div>
         <button className="icon-btn" onClick={restart} aria-label="Back to start">⏮</button>
         <button
-          className={`icon-btn text ${prefs.mode === 'wait' ? 'wait-on' : ''}`}
-          onClick={toggleMode}
-          aria-pressed={prefs.mode === 'wait'}
-          title="WAIT mode: stops at each note until you play it"
+          className={`icon-btn text mode-btn ${prefs.mode !== 'listen' ? 'wait-on' : ''}`}
+          onClick={() => setPanel(panel === 'mode' ? 'none' : 'mode')}
+          aria-label={`Practice mode: ${MODES.find((x) => x.id === prefs.mode)?.name}`}
         >
-          Wait
+          {MODES.find((x) => x.id === prefs.mode)?.name} ▾
         </button>
         <button className="play-btn" onClick={togglePlay} aria-label={hud.playing ? 'Pause' : 'Play'}>
           {hud.playing ? '❚❚' : '▶'}
@@ -318,7 +451,9 @@ function Practice({
             onChange={(e) => update({ speed: Number(e.target.value) / 100 })}
             aria-label="Speed"
           />
-          <span>{Math.round(prefs.speed * 100)}%</span>
+          <span title={prefs.mode === 'follow' ? 'Starting tempo; it then follows you' : undefined}>
+            {Math.round(prefs.speed * 100)}%
+          </span>
         </label>
         <button
           className={`icon-btn text ${prefs.loop?.on ? 'active' : ''}`}
@@ -342,6 +477,8 @@ function Practice({
           onKeyTap={keyTap}
           getWaiting={getWaiting}
           getHeard={getHeard}
+          getFlashes={getFlashes}
+          metronome={prefs.mode === 'tempo' || prefs.mode === 'follow'}
         />
         <div className="next-notes" aria-live="off">
           {hud.waiting ? (
@@ -368,6 +505,15 @@ function Practice({
               })}
             </span>
           ) : null}
+          {!hud.waiting && prefs.mode === 'follow' && hud.playing && (
+            <span className="follow-pill">Following you · {hud.speed}%</span>
+          )}
+          {prefs.mode === 'tempo' && hud.score && (
+            <span className="score-pill">
+              {hud.score}
+              {hud.speed !== Math.round(prefs.speed * 100) && <small> · now {hud.speed}%</small>}
+            </span>
+          )}
           {!hud.waiting && hud.next
             .split('|')
             .filter((x) => practiceHands.includes(x[0] as Hand))
@@ -378,6 +524,41 @@ function Practice({
             ))}
         </div>
         {soundStatus === 'loading' && <div className="toast">Loading piano sounds…</div>}
+        {toast && <div className="toast pass-toast">{toast}</div>}
+        {countIn !== null && <div className="count-in">{countIn}</div>}
+        {panel === 'mode' && (
+          <div className="panel">
+            <h3>Practice mode</h3>
+            {MODES.map((x) => (
+              <button
+                key={x.id}
+                className={`mode-opt ${prefs.mode === x.id ? 'on' : ''}`}
+                onClick={() => {
+                  setMode(x.id);
+                  setPanel('none');
+                }}
+              >
+                <b>{x.name}</b>
+                <span>{x.desc}</span>
+              </button>
+            ))}
+            {prefs.mode === 'tempo' && (
+              <>
+                <h3>Tempo options</h3>
+                <button className={`btn toggle ${prefs.countIn ? 'on' : ''}`} onClick={() => update({ countIn: !prefs.countIn })}>
+                  Count-in: {prefs.countIn ? 'on' : 'off'}
+                </button>
+                <button className={`btn toggle ${prefs.autoSpeed ? 'on' : ''}`} onClick={() => update({ autoSpeed: !prefs.autoSpeed })}>
+                  Auto speed in loops: {prefs.autoSpeed ? 'on' : 'off'}
+                </button>
+                <p className="note">
+                  When looping: a rough pass (under 70%) slows down by 10%; two clean passes in a row speed back up, never past your
+                  slider speed.
+                </p>
+              </>
+            )}
+          </div>
+        )}
         {micError && (
           <div className="toast error-toast" role="alert" onClick={() => setMicError(null)}>
             {micError}
