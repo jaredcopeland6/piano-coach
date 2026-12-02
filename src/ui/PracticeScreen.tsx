@@ -1,0 +1,334 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { synth } from '../audio/synth';
+import { Player } from '../engine/player';
+import { TempoMap } from '../engine/tempoMap';
+import { Transport } from '../engine/transport';
+import { buildSteps } from '../song/steps';
+import { measureIndexAt, measureLabel, noteLabel, pitchName, splitHands, type Hand, type Song } from '../song/types';
+import { DEFAULT_PREFS, getPrefs, getSong, savePrefs, saveSong, type SongPrefs } from '../store/db';
+import { FallingNotes } from './FallingNotes';
+import { useWakeLock } from './useWakeLock';
+
+const HANDS: Record<SongPrefs['practice'], Hand[]> = { L: ['L'], R: ['R'], both: ['L', 'R'] };
+
+export function PracticeScreen({ songId, onBack }: { songId: string; onBack: () => void }) {
+  const [song, setSong] = useState<Song | null>(null);
+  const [prefs, setPrefs] = useState<SongPrefs | null>(null);
+  const [missing, setMissing] = useState(false);
+
+  useEffect(() => {
+    synth.preload();
+    let alive = true;
+    Promise.all([getSong(songId), getPrefs(songId)]).then(([s, p]) => {
+      if (!alive) return;
+      if (!s) setMissing(true);
+      setSong(s ?? null);
+      setPrefs(p);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [songId]);
+
+  if (missing) {
+    return (
+      <div className="center-msg">
+        <p>That song isn't on this device any more.</p>
+        <button className="btn" onClick={onBack}>Back to songs</button>
+      </div>
+    );
+  }
+  if (!song || !prefs) return <div className="practice loading" aria-busy="true" />;
+  return <Practice key={song.id + song.splitPoint} song={song} initial={prefs} onBack={onBack} onSongChange={setSong} />;
+}
+
+function Practice({
+  song,
+  initial,
+  onBack,
+  onSongChange,
+}: {
+  song: Song;
+  initial: SongPrefs;
+  onBack: () => void;
+  onSongChange: (s: Song) => void;
+}) {
+  const [prefs, setPrefsState] = useState(initial);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const [panel, setPanel] = useState<'none' | 'loop' | 'settings'>('none');
+  const [hud, setHud] = useState({ measure: 0, playing: false, loopCount: 0, next: '' });
+  const [soundStatus, setSoundStatus] = useState(synth.status);
+
+  const { transport, player } = useMemo(() => {
+    const t = new Transport(new TempoMap(song.tempos), { now: () => synth.now() }, song.totalBeats);
+    const p = new Player(song.notes, t, synth, () => synth.now());
+    return { transport: t, player: p };
+  }, [song]);
+  useEffect(() => () => player.dispose(), [player]);
+
+  // Apply preferences to the engine, and save them (shortly after changes stop).
+  useEffect(() => {
+    transport.setSpeed(prefs.speed);
+    player.hear = prefs.hear;
+    const id = setTimeout(() => savePrefs(song.id, { ...prefs, position: transport.beat() }), 400);
+    return () => clearTimeout(id);
+  }, [prefs, transport, player, song.id]);
+
+  const loopBeats = useMemo(() => {
+    const l = prefs.loop;
+    if (!l?.on) return null;
+    const a = song.measures[Math.min(l.from, l.to)];
+    const b = song.measures[Math.max(l.from, l.to)];
+    return a && b ? { start: a.startBeat, end: b.startBeat + b.beats } : null;
+  }, [prefs.loop, song.measures]);
+  useEffect(() => transport.setLoop(loopBeats), [transport, loopBeats]);
+
+  // Start where you left off.
+  useEffect(() => {
+    if (!transport.loop) transport.seek(Math.min(initial.position, song.totalBeats));
+  }, [transport, initial.position, song.totalBeats]);
+
+  const update = useCallback((patch: Partial<SongPrefs>) => setPrefsState((p) => ({ ...p, ...patch })), []);
+
+  const steps = useMemo(() => ({ L: buildSteps(song.notes, ['L']), R: buildSteps(song.notes, ['R']) }), [song]);
+
+  // HUD refresh (measure number, next notes, play state) ~10× a second.
+  useEffect(() => {
+    const id = setInterval(() => {
+      const beat = transport.beat();
+      const measure = measureIndexAt(song.measures, beat);
+      const next = (['R', 'L'] as const)
+        .map((h) => {
+          const s = steps[h].find((x) => x.beat >= beat - 1e-3);
+          return `${h}:${s ? s.notes.map(noteLabel).join(' ') : '—'}`;
+        })
+        .join('|');
+      setHud((h) =>
+        h.measure === measure && h.playing === transport.isPlaying && h.loopCount === transport.loopCount && h.next === next
+          ? h
+          : { measure, playing: transport.isPlaying, loopCount: transport.loopCount, next },
+      );
+      setSoundStatus(synth.status);
+    }, 100);
+    return () => clearInterval(id);
+  }, [song, transport, steps]);
+
+  // Pause if you switch away from the app.
+  useEffect(() => {
+    const onHide = () => document.visibilityState === 'hidden' && transport.pause();
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, [transport]);
+
+  useWakeLock(true);
+
+  const togglePlay = useCallback(() => {
+    if (transport.isPlaying) {
+      transport.pause();
+      savePrefs(song.id, { ...prefsRef.current, position: transport.beat() });
+      return;
+    }
+    synth.start().then(() => {
+      setSoundStatus(synth.status);
+      transport.play();
+    });
+  }, [transport, song.id]);
+
+  const restart = () => {
+    transport.seek(transport.loop?.start ?? 0);
+  };
+
+  const keyTap = useCallback((pitch: number) => {
+    synth.start().then(() => synth.play(pitch, 0.8, synth.now()));
+  }, []);
+
+  const setPractice = (practice: SongPrefs['practice']) =>
+    update({
+      practice,
+      // Hear the hand you're NOT playing; for both hands, hear everything.
+      hear: practice === 'both' ? { L: true, R: true } : { L: practice === 'R', R: practice === 'L' },
+    });
+
+  const practiceHands = HANDS[prefs.practice];
+  const m = song.measures[hud.measure];
+
+  return (
+    <div className="practice">
+      <header className="bar">
+        <button className="icon-btn" onClick={onBack} aria-label="Back to songs">‹</button>
+        <div className="where">
+          <div className="title">{song.title}</div>
+          <div className="measure">
+            m. {m ? measureLabel(m) : '–'} <span className="dim">/ {song.measures.length}</span>
+            {loopBeats && <span className="loop-count"> · loop {hud.loopCount + 1}</span>}
+          </div>
+        </div>
+        <button className="icon-btn" onClick={restart} aria-label="Back to start">⏮</button>
+        <button className="play-btn" onClick={togglePlay} aria-label={hud.playing ? 'Pause' : 'Play'}>
+          {hud.playing ? '❚❚' : '▶'}
+        </button>
+        <div className="seg" role="group" aria-label="Hands">
+          {(['L', 'both', 'R'] as const).map((h) => (
+            <button key={h} className={prefs.practice === h ? 'on' : ''} onClick={() => setPractice(h)}>
+              {h === 'both' ? 'Both' : h}
+            </button>
+          ))}
+        </div>
+        <label className="speed">
+          <input
+            type="range"
+            min={25}
+            max={100}
+            step={5}
+            value={Math.round(prefs.speed * 100)}
+            onChange={(e) => update({ speed: Number(e.target.value) / 100 })}
+            aria-label="Speed"
+          />
+          <span>{Math.round(prefs.speed * 100)}%</span>
+        </label>
+        <button
+          className={`icon-btn text ${prefs.loop?.on ? 'active' : ''}`}
+          onClick={() => setPanel(panel === 'loop' ? 'none' : 'loop')}
+        >
+          A–B
+        </button>
+        <button className="icon-btn" onClick={() => setPanel(panel === 'settings' ? 'none' : 'settings')} aria-label="Settings">
+          ⚙
+        </button>
+      </header>
+
+      <div className="stage">
+        <FallingNotes
+          song={song}
+          transport={transport}
+          practiceHands={practiceHands}
+          beatsVisible={prefs.beatsVisible}
+          fullKeyboard={prefs.fullKeyboard}
+          onTogglePlay={togglePlay}
+          onKeyTap={keyTap}
+        />
+        <div className="next-notes" aria-live="off">
+          {hud.next
+            .split('|')
+            .filter((x) => practiceHands.includes(x[0] as Hand))
+            .map((x) => (
+              <span key={x[0]} className={`hand-${x[0]}`}>
+                <b>{x[0]}</b> {x.slice(2)}
+              </span>
+            ))}
+        </div>
+        {soundStatus === 'loading' && <div className="toast">Loading piano sounds…</div>}
+        {panel === 'loop' && <LoopPanel song={song} prefs={prefs} current={hud.measure} update={update} />}
+        {panel === 'settings' && <SettingsPanel song={song} prefs={prefs} update={update} onSongChange={onSongChange} />}
+        <div className="portrait-hint">Turn your phone sideways for the full keyboard.</div>
+      </div>
+    </div>
+  );
+}
+
+function Stepper({ value, label, onChange, min, max }: { value: number; label: string; onChange: (v: number) => void; min: number; max: number }) {
+  return (
+    <div className="stepper">
+      <button onClick={() => onChange(Math.max(min, value - 1))} disabled={value <= min} aria-label="Earlier">−</button>
+      <span>{label}</span>
+      <button onClick={() => onChange(Math.min(max, value + 1))} disabled={value >= max} aria-label="Later">+</button>
+    </div>
+  );
+}
+
+function LoopPanel({
+  song,
+  prefs,
+  current,
+  update,
+}: {
+  song: Song;
+  prefs: SongPrefs;
+  current: number;
+  update: (p: Partial<SongPrefs>) => void;
+}) {
+  const last = song.measures.length - 1;
+  const loop = prefs.loop ?? { from: current, to: Math.min(last, current + 1), on: false };
+  const set = (patch: Partial<typeof loop>) => update({ loop: { ...loop, ...patch } });
+  const label = (i: number) => measureLabel(song.measures[i]);
+  return (
+    <div className="panel">
+      <h3>Loop measures</h3>
+      <div className="row">
+        <span className="lbl">From</span>
+        <Stepper value={loop.from} label={label(loop.from)} min={0} max={last} onChange={(v) => set({ from: v, to: Math.max(v, loop.to) })} />
+        <button className="btn small" onClick={() => set({ from: current, to: Math.max(current, loop.to) })}>here</button>
+      </div>
+      <div className="row">
+        <span className="lbl">To</span>
+        <Stepper value={loop.to} label={label(loop.to)} min={loop.from} max={last} onChange={(v) => set({ to: v })} />
+        <button className="btn small" onClick={() => set({ to: Math.max(current, loop.from) })}>here</button>
+      </div>
+      <button className={`btn wide ${loop.on ? 'on' : ''}`} onClick={() => set({ on: !loop.on })}>
+        {loop.on ? 'Looping — tap to stop' : 'Start looping'}
+      </button>
+    </div>
+  );
+}
+
+function SettingsPanel({
+  song,
+  prefs,
+  update,
+  onSongChange,
+}: {
+  song: Song;
+  prefs: SongPrefs;
+  update: (p: Partial<SongPrefs>) => void;
+  onSongChange: (s: Song) => void;
+}) {
+  const resplit = async (p: number) => {
+    const s = splitHands(song, p);
+    await saveSong(s);
+    onSongChange(s);
+  };
+  return (
+    <div className="panel">
+      <h3>Sound</h3>
+      <div className="row">
+        {(['L', 'R'] as const).map((h) => (
+          <button
+            key={h}
+            className={`btn toggle hand-${h} ${prefs.hear[h] ? 'on' : ''}`}
+            onClick={() => update({ hear: { ...prefs.hear, [h]: !prefs.hear[h] } })}
+          >
+            {h === 'L' ? 'Left hand' : 'Right hand'}: {prefs.hear[h] ? 'on' : 'muted'}
+          </button>
+        ))}
+      </div>
+      <h3>View</h3>
+      <div className="row">
+        <span className="lbl">Note spacing</span>
+        <Stepper
+          value={prefs.beatsVisible}
+          label={prefs.beatsVisible <= 4 ? 'wide' : prefs.beatsVisible >= 10 ? 'tight' : String(prefs.beatsVisible)}
+          min={2}
+          max={16}
+          onChange={(v) => update({ beatsVisible: v })}
+        />
+      </div>
+      <div className="row">
+        <button className={`btn toggle ${prefs.fullKeyboard ? 'on' : ''}`} onClick={() => update({ fullKeyboard: !prefs.fullKeyboard })}>
+          {prefs.fullKeyboard ? 'All 88 keys' : 'Only the keys this song uses'}
+        </button>
+      </div>
+      {song.handSource === 'split' && (
+        <>
+          <h3>Hand split</h3>
+          <p className="note">This file doesn't say which hand plays what, so notes at or above the split go to the right hand.</p>
+          <div className="row">
+            <span className="lbl">Split at</span>
+            <Stepper value={song.splitPoint} label={pitchName(song.splitPoint)} min={36} max={84} onChange={resplit} />
+          </div>
+        </>
+      )}
+      <button className="btn small ghost" onClick={() => update({ ...DEFAULT_PREFS, position: 0 })}>Reset settings for this song</button>
+    </div>
+  );
+}
