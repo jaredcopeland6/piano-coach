@@ -1,3 +1,5 @@
+import { audioContext, audioNow, resumeAudio, setAudioSession } from './context';
+
 // Piano sound for playback, using Tone.js with the free Salamander Grand
 // Piano samples (CC-BY 3.0). Tone.js is loaded only when first needed so the
 // app opens fast. If the samples can't load (offline on first run), a simple
@@ -8,6 +10,11 @@ type Voice = {
   triggerAttackRelease(note: string, dur: number, time?: number, vel?: number): unknown;
   releaseAll(time?: number): unknown;
 };
+
+let micActive = false;
+export function setMicActive(on: boolean) {
+  micActive = on;
+}
 
 const SAMPLE_BASE = 'https://tonejs.github.io/audio/salamander/';
 
@@ -45,19 +52,20 @@ class PianoSynth {
   start(): Promise<void> {
     // Resume inside the tap itself. Done on every Play, because iOS suspends
     // audio after a phone call or switching apps.
-    if (this.tone) this.tone.start();
+    resumeAudio();
     this.starting ??= this.doStart();
     return this.starting;
   }
 
   private async doStart() {
     // iPhone: without this, the ring/silent switch mutes all web audio.
-    const nav = navigator as Navigator & { audioSession?: { type: string } };
-    if (nav.audioSession) nav.audioSession.type = 'playback';
+    // (The microphone switches it to play-and-record while listening.)
+    if (!micActive) setAudioSession('playback');
 
     this.status = 'loading';
     const Tone = await this.preload();
-    await Tone.start();
+    Tone.setContext(audioContext()); // share the app's one clock
+    await resumeAudio();
     Tone.getContext().lookAhead = 0; // we schedule ahead ourselves
 
     const fallback = () => {
@@ -94,7 +102,7 @@ class PianoSynth {
 
   /** The audio clock, in seconds. */
   now(): number {
-    return this.tone ? this.tone.getContext().rawContext.currentTime : performance.now() / 1000;
+    return audioNow();
   }
 
   play(pitch: number, durationSec: number, time?: number, velocity = 0.7) {
