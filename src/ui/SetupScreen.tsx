@@ -7,9 +7,11 @@ import { applyListenSettings, mic } from '../audio/detectors';
 import { centsFromNearest, DEFAULT_CONFIG, LOW_PITCH, type FrameInfo } from '../audio/dsp/analyzer';
 import type { DetectorEvent } from '../audio/NoteDetector';
 import { encodeWav } from '../audio/wav';
+import { fileNoteName } from '../song/noteNames';
 import { pitchName } from '../song/types';
 import { getListenSettings, saveListenSettings, type ListenSettings } from '../store/db';
 import { keyAt, layoutKeys } from './keyboardLayout';
+import { CHORD_WINDOWS, stepAssume } from './listenUtils';
 
 const OCTAVES = ['A0–B0', 'C1–B1', 'C2–B2', 'C3–B3', 'C4–B4', 'C5–B5', 'C6–B6', 'C7–B7', 'C8'];
 
@@ -94,7 +96,7 @@ export function SetupScreen({ onBack }: { onBack: () => void }) {
       }
       if (e.type === 'recording') {
         setRecording(false);
-        saveRecording(e.samples, e.sampleRate);
+        saveRecording(e.samples, e.sampleRate, testRef.current.pitches);
       }
     });
     return () => {
@@ -288,6 +290,17 @@ export function SetupScreen({ onBack }: { onBack: () => void }) {
         </div>
         <p className="note">Lower it if repeated notes (or notes played over the pedal) are missed.</p>
         <div className="row">
+          <span className="lbl wide">Chord notes may arrive</span>
+          <div className="seg">
+            {CHORD_WINDOWS.map((w) => (
+              <button key={w.sec} className={s.config.chordWindowSec === w.sec ? 'on' : ''} onClick={() => updateConfig({ chordWindowSec: w.sec })}>
+                {w.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="note">How far apart the notes of a chord (or both hands) can be played and still count together.</p>
+        <div className="row">
           <button className={`btn toggle ${s.input === 'tap' ? 'on' : ''}`} onClick={() => update({ input: s.input === 'tap' ? 'mic' : 'tap' })}>
             {s.input === 'tap' ? 'WAIT mode uses: on-screen keys (testing)' : 'WAIT mode uses: microphone'}
           </button>
@@ -307,7 +320,10 @@ export function SetupScreen({ onBack }: { onBack: () => void }) {
             Reset all
           </button>
         </div>
-        <p className="note">Samples help tune detection to your piano: record single notes and chords, and send them over.</p>
+        <p className="note">
+          Samples help tune detection to your piano. Pick the notes on the strip above first (the file is named after them), press
+          Record, stay quiet for half a second, then play them. Send the files over.
+        </p>
       </section>
     </div>
   );
@@ -319,14 +335,6 @@ export function SetupScreen({ onBack }: { onBack: () => void }) {
   }
 }
 
-function stepAssume(cur: number, dir: 1 | -1): number {
-  // off → C2 → D2 … in white-key steps; below C1 goes back to off.
-  if (!cur) return dir > 0 ? 36 : 0;
-  let p = cur + dir;
-  while ([1, 3, 6, 8, 10].includes(p % 12)) p += dir;
-  return p < 24 ? 0 : Math.min(p, 60);
-}
-
 function median(xs: number[]) {
   const s = [...xs].sort((a, b) => a - b);
   return s[s.length >> 1];
@@ -336,8 +344,10 @@ function quietWord(db: number) {
   return db < -65 ? '(quiet)' : db < -50 ? '(some noise)' : '(noisy)';
 }
 
-async function saveRecording(samples: Float32Array, sampleRate: number) {
-  const name = `piano-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.wav`;
+async function saveRecording(samples: Float32Array, sampleRate: number, pitches: number[]) {
+  // Named after the notes picked on the strip, so it can become a test as is.
+  const label = pitches.length ? pitches.map(fileNoteName).join('+') : 'unlabeled';
+  const name = `${label}__${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.wav`;
   const file = new File([encodeWav(samples, sampleRate)], name, { type: 'audio/wav' });
   const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean };
   if (nav.canShare?.({ files: [file] })) {
