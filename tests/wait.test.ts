@@ -110,3 +110,18 @@ describe('WAIT mode', () => {
     expect(t.beat()).toBe(0); // still waiting for C4
   });
 });
+
+describe('WAIT mode hesitation (for progress)', () => {
+  it('reports how long the song waited for each note', () => {
+    const { t, det, advance, w } = setup();
+    const waits: number[] = [];
+    w.onStep = (_s, _at, waited) => waits.push(waited);
+    t.play();
+    advance(2); // the song has been waiting at the first note for 2 s
+    det.press(60);
+    advance(0.5); // you play the next note before the song reaches it
+    det.press(62);
+    expect(waits[0]).toBeCloseTo(2, 1);
+    expect(waits[1]).toBe(0);
+  });
+});

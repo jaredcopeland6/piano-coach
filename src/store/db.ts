@@ -2,6 +2,7 @@
 
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { DEFAULT_CONFIG, type DetectorConfig } from '../audio/dsp/analyzer';
+import type { SongProgress } from '../engine/progress';
 import type { Hand, Song } from '../song/types';
 
 export interface LoopPref {
@@ -28,6 +29,8 @@ export interface SongPrefs {
   /** Beats visible above the keyboard: higher = notes packed closer. */
   beatsVisible: number;
   fullKeyboard: boolean;
+  /** Show the sheet-music strip above the falling notes (MusicXML songs). */
+  showSheet: boolean;
   position: number;
 }
 
@@ -41,6 +44,7 @@ export const DEFAULT_PREFS: SongPrefs = {
   loop: null,
   beatsVisible: 6,
   fullKeyboard: false,
+  showSheet: false,
   position: 0,
 };
 
@@ -57,8 +61,11 @@ export interface ListenSettings {
   floor: Float32Array | null;
   floorSampleRate: number;
   roomNoiseDb: number | null;
-  /** "mic" = listen to the piano; "tap" = tap the on-screen keys (testing). */
-  input: 'mic' | 'tap';
+  /**
+   * mic = listen to an acoustic piano (a MIDI keyboard takes over if one is
+   * plugged in) · midi = digital piano / MIDI keyboard · tap = on-screen keys.
+   */
+  input: 'mic' | 'midi' | 'tap';
 }
 
 export const DEFAULT_LISTEN: ListenSettings = {
@@ -73,17 +80,19 @@ interface Schema extends DBSchema {
   songs: { key: string; value: StoredSong };
   prefs: { key: string; value: SongPrefs };
   settings: { key: string; value: ListenSettings };
+  progress: { key: string; value: SongProgress };
 }
 
 let dbp: Promise<IDBPDatabase<Schema>> | null = null;
 const db = () =>
-  (dbp ??= openDB<Schema>('piano-coach', 2, {
+  (dbp ??= openDB<Schema>('piano-coach', 3, {
     upgrade(d, oldVersion) {
       if (oldVersion < 1) {
         d.createObjectStore('songs');
         d.createObjectStore('prefs');
       }
       if (oldVersion < 2) d.createObjectStore('settings');
+      if (oldVersion < 3) d.createObjectStore('progress');
     },
   }));
 
@@ -108,6 +117,11 @@ export async function getSong(id: string): Promise<Song | undefined> {
   return (await (await db()).get('songs', id))?.song;
 }
 
+/** The original imported file (for the sheet-music strip). */
+export async function getSongFile(id: string): Promise<ArrayBuffer | undefined> {
+  return (await (await db()).get('songs', id))?.file;
+}
+
 export async function saveSong(song: Song, file?: ArrayBuffer): Promise<void> {
   const d = await db();
   const existing = file ? undefined : await d.get('songs', song.id);
@@ -118,6 +132,22 @@ export async function deleteSong(id: string): Promise<void> {
   const d = await db();
   await d.delete('songs', id);
   await d.delete('prefs', id);
+  await d.delete('progress', id);
+}
+
+export async function getProgress(id: string): Promise<SongProgress> {
+  return (await (await db()).get('progress', id)) ?? {};
+}
+
+export async function getAllProgress(): Promise<Record<string, SongProgress>> {
+  const d = await db();
+  const keys = await d.getAllKeys('progress');
+  const vals = await d.getAll('progress');
+  return Object.fromEntries(keys.map((k, i) => [k, vals[i]]));
+}
+
+export async function saveProgress(id: string, p: SongProgress): Promise<void> {
+  await (await db()).put('progress', p, id);
 }
 
 export async function getPrefs(id: string): Promise<SongPrefs> {

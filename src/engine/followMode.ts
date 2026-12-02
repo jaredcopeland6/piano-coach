@@ -27,6 +27,8 @@ const TICK_MS = 25;
 
 export class FollowController {
   readonly wait: WaitController;
+  /** Passed on from WAIT mode: each step you play and how long it waited. */
+  onPlayed: ((s: Step, waited: number) => void) | null = null;
   /** Your current tempo estimate, as a fraction of the written tempo. */
   userSpeed: number;
   private minSpeed: number;
@@ -48,7 +50,10 @@ export class FollowController {
     this.maxSpeed = opts.maxSpeed ?? 1.3;
     this.wait = new WaitController(t, det, steps, now);
     this.wait.glideBeats = 1; // a little ahead: glide to you; further: jump
-    this.wait.onStep = (s, at) => this.onStep(s, at);
+    this.wait.onStep = (s, at, waited) => {
+      this.onStep(s, at);
+      this.onPlayed?.(s, waited);
+    };
     this.off = t.on((e) => {
       // After a jump in position, the next interval isn't a real tempo sample.
       if (e === 'seek' || e === 'wrap' || e === 'pause') this.last = null;

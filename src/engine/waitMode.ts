@@ -23,8 +23,11 @@ export class WaitController {
   heard = new Set<number>();
   stats: WaitStats = { hits: 0, lastWait: 0 };
   onChange: (() => void) | null = null;
-  /** Called when you play a step, with the clock time you started playing it. */
-  onStep: ((step: Step, at: number) => void) | null = null;
+  /**
+   * Called when you play a step: when you started playing it, and how long
+   * the song had been stopped waiting for you (0 if you were on time or early).
+   */
+  onStep: ((step: Step, at: number, waited: number) => void) | null = null;
   /**
    * If you play ahead by no more than this many beats, don't jump the song
    * to you; let something else (FOLLOW mode) glide it there. 0 = always jump.
@@ -96,6 +99,8 @@ export class WaitController {
       return;
     }
     const reachedAt = this.t.isWaiting ? this.armedAt : this.now();
+    const played = Math.min(at, this.now());
+    const waited = this.t.isWaiting ? Math.max(0, played - this.t.timeOfBeat(s.beat)) : 0;
     this.stats = { hits: this.stats.hits + 1, lastWait: Math.max(0, this.now() - reachedAt) };
     // Played ahead of the song: catch up to you (jump, unless it's close
     // enough to glide).
@@ -103,6 +108,6 @@ export class WaitController {
     if (behind > 1e-6 && behind > this.glideBeats) this.t.jump(s.beat);
     this.idx++;
     this.arm();
-    this.onStep?.(s, Math.min(at, this.now()));
+    this.onStep?.(s, played, waited);
   }
 }
