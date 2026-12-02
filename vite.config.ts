@@ -9,7 +9,9 @@ export default defineConfig(({ command }) => ({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // New versions wait until you tap "Update now" (see src/pwa.ts).
+      registerType: 'prompt',
+      injectRegister: false,
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'samples/*.musicxml'],
       manifest: {
         name: 'Piano Coach',

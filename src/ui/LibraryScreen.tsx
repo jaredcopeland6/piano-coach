@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { parseSongFile } from '../song/load';
 import type { Song } from '../song/types';
-import { deleteSong, listSongs, requestPersistence, saveSong } from '../store/db';
+import { summarize, type SongProgress } from '../engine/progress';
+import { deleteSong, getAllProgress, listSongs, requestPersistence, saveSong } from '../store/db';
 
 const SAMPLE = 'samples/ode-to-joy.musicxml';
 
 export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => void; onSetup: () => void }) {
   const [songs, setSongs] = useState<Song[] | null>(null);
+  const [progress, setProgress] = useState<Record<string, SongProgress>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const refresh = () => listSongs().then(setSongs);
+  const refresh = () => Promise.all([listSongs(), getAllProgress()]).then(([s, p]) => {
+    setProgress(p);
+    setSongs(s);
+  });
   useEffect(() => {
     refresh();
   }, []);
@@ -57,7 +62,7 @@ export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => voi
         <h1>Piano Coach</h1>
         <div className="actions">
           <button className="btn" onClick={onSetup}>
-            Mic setup
+            Setup
           </button>
           <button className="btn primary" onClick={() => fileRef.current?.click()} disabled={busy}>
             {busy ? 'Opening…' : 'Import a song'}
@@ -93,6 +98,7 @@ export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => voi
                   {s.measures.length} measures · {s.source === 'musicxml' ? 'MusicXML' : 'MIDI'} ·{' '}
                   {s.handSource === 'split' ? 'hands split by pitch' : 'hands from the file'}
                 </span>
+                <SongProgressBar song={s} progress={progress[s.id]} />
               </button>
               <button className="icon-btn danger" onClick={() => remove(s)} aria-label={`Delete ${s.title}`}>
                 ✕
@@ -108,5 +114,23 @@ export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => voi
       )}
       <p className="foot">Songs and progress stay on this device. Nothing is uploaded.</p>
     </div>
+  );
+}
+
+function SongProgressBar({ song, progress }: { song: Song; progress: SongProgress | undefined }) {
+  const p = summarize(song.measures, progress);
+  if (p.new === p.total) return null;
+  const pct = (n: number) => `${(n / p.total) * 100}%`;
+  return (
+    <>
+      <span className="song-meta">
+        {p.solid} of {p.total} measures solid{p.trouble ? ` · ${p.trouble} need work` : ''}
+      </span>
+      <span className="song-progress" aria-hidden="true">
+        <span className="solid" style={{ width: pct(p.solid) }} />
+        <span className="learning" style={{ width: pct(p.learning) }} />
+        <span className="trouble" style={{ width: pct(p.trouble) }} />
+      </span>
+    </>
   );
 }

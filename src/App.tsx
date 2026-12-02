@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { applyUpdate, onUpdateReady, updateReady } from './pwa';
 import { LibraryScreen } from './ui/LibraryScreen';
 import { PracticeScreen } from './ui/PracticeScreen';
 import { SetupScreen } from './ui/SetupScreen';
@@ -16,20 +17,36 @@ const goBack = () => (history.length > 1 ? history.back() : (location.hash = '')
 
 export function App() {
   const [route, setRoute] = useState(routeFromHash);
+  const [update, setUpdate] = useState(updateReady);
+  useEffect(() => onUpdateReady(() => setUpdate(true)), []);
   useEffect(() => {
     const on = () => setRoute(routeFromHash());
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
   }, []);
 
-  if (route.screen === 'practice') {
-    return <PracticeScreen songId={route.id} onBack={goBack} onSetup={() => (location.hash = '/setup')} />;
-  }
-  if (route.screen === 'setup') return <SetupScreen onBack={goBack} />;
+  const screen =
+    route.screen === 'practice' ? (
+      <PracticeScreen songId={route.id} onBack={goBack} onSetup={() => (location.hash = '/setup')} />
+    ) : route.screen === 'setup' ? (
+      <SetupScreen onBack={goBack} />
+    ) : (
+      <LibraryScreen onOpen={(id) => (location.hash = `/song/${encodeURIComponent(id)}`)} onSetup={() => (location.hash = '/setup')} />
+    );
   return (
-    <LibraryScreen
-      onOpen={(id) => (location.hash = `/song/${encodeURIComponent(id)}`)}
-      onSetup={() => (location.hash = '/setup')}
-    />
+    <>
+      {screen}
+      {update && (
+        <div className="update-banner" role="status">
+          <span>A new version of Piano Coach is ready.</span>
+          <button className="btn small primary" onClick={applyUpdate}>
+            Update now
+          </button>
+          <button className="btn small ghost" onClick={() => setUpdate(false)} aria-label="Later">
+            Later
+          </button>
+        </div>
+      )}
+    </>
   );
 }

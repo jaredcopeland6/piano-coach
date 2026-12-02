@@ -3,7 +3,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { audioContext } from '../audio/context';
-import { applyListenSettings, mic } from '../audio/detectors';
+import { applyListenSettings, mic, midi } from '../audio/detectors';
+import { midiSupported, type MidiDevice } from '../audio/midiDetector';
 import { centsFromNearest, DEFAULT_CONFIG, LOW_PITCH, type FrameInfo } from '../audio/dsp/analyzer';
 import type { DetectorEvent } from '../audio/NoteDetector';
 import { encodeWav } from '../audio/wav';
@@ -137,12 +138,14 @@ export function SetupScreen({ onBack }: { onBack: () => void }) {
     <div className="setup">
       <header className="setup-head">
         <button className="icon-btn" onClick={onBack} aria-label="Back">‹</button>
-        <h1>Microphone setup</h1>
+        <h1>Setup</h1>
         <button className={`btn ${on ? '' : 'primary'}`} onClick={on ? () => mic.stop() : start}>
           {on ? 'Stop listening' : 'Start listening'}
         </button>
       </header>
       {error && <p className="error" role="alert">{error}</p>}
+
+      <InputChoice input={s.input} onChange={(input) => update({ input })} />
 
       <section className="card">
         <div className="card-head">
@@ -301,11 +304,6 @@ export function SetupScreen({ onBack }: { onBack: () => void }) {
         </div>
         <p className="note">How far apart the notes of a chord (or both hands) can be played and still count together.</p>
         <div className="row">
-          <button className={`btn toggle ${s.input === 'tap' ? 'on' : ''}`} onClick={() => update({ input: s.input === 'tap' ? 'mic' : 'tap' })}>
-            {s.input === 'tap' ? 'WAIT mode uses: on-screen keys (testing)' : 'WAIT mode uses: microphone'}
-          </button>
-        </div>
-        <div className="row">
           <button
             className="btn"
             disabled={!on || recording}
@@ -333,6 +331,62 @@ export function SetupScreen({ onBack }: { onBack: () => void }) {
     arr[o] = Math.max(-6, Math.min(18, g));
     updateConfig({ octaveGainDb: arr });
   }
+}
+
+/** What you play on: acoustic piano (mic), digital piano (MIDI), or on-screen keys. */
+function InputChoice({ input, onChange }: { input: ListenSettings['input']; onChange: (i: ListenSettings['input']) => void }) {
+  const [devices, setDevices] = useState<MidiDevice[]>(midi.devices);
+  const [midiError, setMidiError] = useState<string | null>(null);
+  useEffect(() => {
+    const prev = midi.onDevices;
+    midi.onDevices = (d) => {
+      setDevices(d);
+      prev?.(d);
+    };
+    return () => {
+      midi.onDevices = prev;
+    };
+  }, []);
+  const connectMidi = async () => {
+    setMidiError(null);
+    try {
+      const d = await midi.connect();
+      setDevices(d);
+      onChange('midi');
+      if (!d.length) setMidiError('No MIDI keyboard found yet. Plug it in (USB or Bluetooth MIDI); it will show up here.');
+    } catch (e) {
+      setMidiError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const supported = midiSupported();
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>What are you playing on?</h2>
+      </div>
+      <div className="input-choice">
+        <button className={`mode-opt ${input === 'mic' ? 'on' : ''}`} onClick={() => onChange('mic')}>
+          <b>Acoustic piano (microphone)</b>
+          <span>The phone listens. Set it up below.{supported ? ' A connected MIDI keyboard takes over automatically.' : ''}</span>
+        </button>
+        <button className={`mode-opt ${input === 'midi' ? 'on' : ''}`} onClick={connectMidi} disabled={!supported}>
+          <b>Digital piano (MIDI)</b>
+          <span>
+            {supported
+              ? devices.length
+                ? `Connected: ${devices.map((d) => d.name).join(', ')}`
+                : 'Exact and instant. Connect by USB or Bluetooth MIDI.'
+              : 'Not available on iPhone or iPad (Apple’s browsers have no MIDI). Works in Chrome on a computer or Android.'}
+          </span>
+        </button>
+        <button className={`mode-opt ${input === 'tap' ? 'on' : ''}`} onClick={() => onChange('tap')}>
+          <b>On-screen keys</b>
+          <span>For trying the modes without a piano: tap the keyboard on screen.</span>
+        </button>
+      </div>
+      {midiError && <p className="note">{midiError}</p>}
+    </section>
+  );
 }
 
 function median(xs: number[]) {

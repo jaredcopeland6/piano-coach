@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { audioContext } from '../audio/context';
-import { applyListenSettings, mic, tap } from '../audio/detectors';
+import { applyListenSettings, detectorFor, midi, midiAlreadyConnected, mic, tap } from '../audio/detectors';
 import type { NoteDetector } from '../audio/NoteDetector';
 import { synth } from '../audio/synth';
 import { Player } from '../engine/player';
 import { FollowController } from '../engine/followMode';
+import { HESITATION_SEC, ProgressTracker, statusOf, troubleLoop, type SongProgress } from '../engine/progress';
 import { autoSpeed, TempoController } from '../engine/tempoMode';
 import { WaitController } from '../engine/waitMode';
 import { TempoMap } from '../engine/tempoMap';
@@ -15,14 +16,17 @@ import {
   DEFAULT_PREFS,
   getListenSettings,
   getPrefs,
+  getProgress,
   getSong,
   savePrefs,
   saveListenSettings,
+  saveProgress,
   saveSong,
   type ListenSettings,
   type SongPrefs,
 } from '../store/db';
 import { FallingNotes } from './FallingNotes';
+import { SheetStrip } from './SheetStrip';
 import { CHORD_WINDOWS, stepAssume } from './listenUtils';
 import { useWakeLock } from './useWakeLock';
 
@@ -38,12 +42,14 @@ const MODES: { id: SongPrefs['mode']; name: string; desc: string }[] = [
 export function PracticeScreen({ songId, onBack, onSetup }: { songId: string; onBack: () => void; onSetup: () => void }) {
   const [song, setSong] = useState<Song | null>(null);
   const [prefs, setPrefs] = useState<SongPrefs | null>(null);
+  const [progress, setProgress] = useState<SongProgress | null>(null);
   const [missing, setMissing] = useState(false);
 
   useEffect(() => {
     synth.preload();
     let alive = true;
-    Promise.all([getSong(songId), getPrefs(songId)]).then(([s, p]) => {
+    Promise.all([getSong(songId), getPrefs(songId), getProgress(songId)]).then(([s, p, pr]) => {
+      setProgress(pr);
       if (!alive) return;
       if (!s) setMissing(true);
       setSong(s ?? null);
@@ -62,21 +68,31 @@ export function PracticeScreen({ songId, onBack, onSetup }: { songId: string; on
       </div>
     );
   }
-  if (!song || !prefs) return <div className="practice loading" aria-busy="true" />;
+  if (!song || !prefs || !progress) return <div className="practice loading" aria-busy="true" />;
   return (
-    <Practice key={song.id + song.splitPoint} song={song} initial={prefs} onBack={onBack} onSetup={onSetup} onSongChange={setSong} />
+    <Practice
+      key={song.id + song.splitPoint}
+      song={song}
+      initial={prefs}
+      initialProgress={progress}
+      onBack={onBack}
+      onSetup={onSetup}
+      onSongChange={setSong}
+    />
   );
 }
 
 function Practice({
   song,
   initial,
+  initialProgress,
   onBack,
   onSetup,
   onSongChange,
 }: {
   song: Song;
   initial: SongPrefs;
+  initialProgress: SongProgress;
   onBack: () => void;
   onSetup: () => void;
   onSongChange: (s: Song) => void;
@@ -96,7 +112,10 @@ function Practice({
   const [listen, setListen] = useState<ListenSettings | null>(null);
   const listenRef = useRef(listen);
   listenRef.current = listen;
-  if (listen) tap.chordWindow = listen.config.chordWindowSec;
+  if (listen) {
+    tap.chordWindow = listen.config.chordWindowSec;
+    midi.chordWindow = listen.config.chordWindowSec;
+  }
   const [micError, setMicError] = useState<string | null>(null);
   const waitRef = useRef<WaitController | null>(null);
   const heardRef = useRef(new Map<number, number>());
@@ -104,6 +123,16 @@ function Practice({
     getListenSettings().then(setListen);
   }, []);
   const [soundStatus, setSoundStatus] = useState(synth.status);
+
+  // Progress per measure, saved shortly after it changes.
+  const tracker = useMemo(() => new ProgressTracker(song.measures, { ...initialProgress }), [song, initialProgress]);
+  const [progressVersion, setProgressVersion] = useState(0);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const progressChanged = useCallback(() => {
+    setProgressVersion((v) => v + 1);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => saveProgress(song.id, tracker.data), 800);
+  }, [song.id, tracker]);
 
   const { transport, player } = useMemo(() => {
     const t = new Transport(new TempoMap(song.tempos), { now: () => synth.now() }, song.totalBeats);
@@ -158,7 +187,15 @@ function Practice({
 
   // WAIT/FOLLOW/TEMPO: which "ears" to use (microphone, or on-screen keys for testing).
   const listening = prefs.mode !== 'listen';
-  const detector: NoteDetector | null = listening && listen ? (listen.input === 'tap' ? tap : mic) : null;
+  const [midiConnected, setMidiConnected] = useState(midi.devices.length > 0);
+  useEffect(() => {
+    midiAlreadyConnected().then(setMidiConnected);
+    midi.onDevices = (d) => setMidiConnected(d.length > 0);
+    return () => {
+      midi.onDevices = null;
+    };
+  }, []);
+  const detector: NoteDetector | null = listening && listen ? detectorFor(listen.input, midiConnected) : null;
   const detectorRef = useRef(detector);
   detectorRef.current = detector;
 
@@ -173,6 +210,7 @@ function Practice({
       transport.setSpeed(prefsRef.current.speed);
       c.onJudge = (j) => {
         for (const n of j.step.notes) flashesRef.current.set(n.pitch, { hit: j.hit, at: performance.now() });
+        tracker.record(j.step.measure, j.hit);
       };
       c.onPass = (pass) => {
         const total = pass.hits + pass.misses;
@@ -194,6 +232,7 @@ function Practice({
       };
     } else if (prefs.mode === 'follow') {
       const f = new FollowController(transport, detector, practiceSteps, now, { startSpeed: prefsRef.current.speed });
+      f.onPlayed = (st, waited) => tracker.record(st.measure, waited < HESITATION_SEC);
       followRef.current = f;
       waitRef.current = f.wait;
       dispose = () => {
@@ -204,6 +243,7 @@ function Practice({
       };
     } else {
       const w = new WaitController(transport, detector, practiceSteps, now);
+      w.onStep = (st, _at, waited) => tracker.record(st.measure, waited < HESITATION_SEC);
       waitRef.current = w;
       dispose = () => {
         w.dispose();
@@ -220,10 +260,20 @@ function Practice({
       dispose();
       player.onSchedule = null;
     };
-  }, [detector, prefs.mode, prefs.practice, song, transport, player]);
+  }, [detector, prefs.mode, prefs.practice, song, transport, player, tracker]);
 
   // Leaving the screen mid count-in: stop its timers.
   useEffect(() => () => countInTimers.current.forEach(clearTimeout), []);
+
+  // A jump forgets unfinished measures; the end of a loop pass or the song finishes them.
+  useEffect(
+    () =>
+      transport.on((e) => {
+        if (e === 'seek') tracker.discard();
+        if ((e === 'wrap' || e === 'end') && tracker.finishAll(transport.speed)) progressChanged();
+      }),
+    [transport, tracker, progressChanged],
+  );
 
   // Pass scores fade after a few seconds.
   useEffect(() => {
@@ -263,6 +313,7 @@ function Practice({
               .map((n) => `${n.hand}:${noteLabel(n)}:${below && n.pitch < below ? 'assumed' : w.heard.has(n.pitch) ? 'got' : 'need'}`)
               .join('|')
           : '';
+      if (transport.isPlaying && tracker.passed(beat, transport.speed)) progressChanged();
       const speed = Math.round(transport.speed * 100);
       const c = tempoRef.current;
       const score = c ? `✓ ${c.stats.hits}  ✗ ${c.stats.misses}` : '';
@@ -280,7 +331,7 @@ function Practice({
       setSoundStatus(synth.status);
     }, 100);
     return () => clearInterval(id);
-  }, [song, transport, steps]);
+  }, [song, transport, steps, tracker, progressChanged]);
 
   // Pause if you switch away from the app.
   useEffect(() => {
@@ -290,6 +341,30 @@ function Practice({
   }, [transport]);
 
   useWakeLock(true);
+
+  // Keyboard shortcuts (for a computer, e.g. with a MIDI keyboard):
+  // Space play/pause · ← → previous/next measure · L / B / R hands · Esc close panel.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === ' ') {
+        e.preventDefault();
+        togglePlayRef.current();
+      } else if (k === 'arrowleft' || k === 'arrowright') {
+        e.preventDefault();
+        const i = measureIndexAt(song.measures, transport.beat());
+        const m = song.measures[Math.max(0, Math.min(song.measures.length - 1, i + (k === 'arrowright' ? 1 : -1)))];
+        if (m) transport.seek(m.startBeat);
+      } else if (k === 'l' || k === 'r' || k === 'b') {
+        setPracticeRef.current(k === 'b' ? 'both' : (k.toUpperCase() as 'L' | 'R'));
+      } else if (k === 'escape') {
+        setPanel('none');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [song, transport]);
 
   const cancelCountIn = () => {
     countInTimers.current.forEach(clearTimeout);
@@ -331,7 +406,7 @@ function Practice({
     const starts: Promise<void>[] = [synth.start()];
     const d = detectorRef.current;
     if (d && !d.running) {
-      if (d === mic && listen) applyListenSettings(listen, audioContext().sampleRate);
+      if (listen) applyListenSettings(listen, audioContext().sampleRate);
       starts.push(d.start());
     }
     Promise.all(starts)
@@ -409,6 +484,11 @@ function Practice({
           : { L: practice === 'R', R: practice === 'L' },
     });
 
+  const togglePlayRef = useRef(togglePlay);
+  togglePlayRef.current = togglePlay;
+  const setPracticeRef = useRef(setPractice);
+  setPracticeRef.current = setPractice;
+
   const practiceHands = HANDS[prefs.practice];
   const m = song.measures[hud.measure];
 
@@ -467,6 +547,8 @@ function Practice({
       </header>
 
       <div className="stage">
+        {prefs.showSheet && song.source === 'musicxml' && <SheetStrip songId={song.id} getBeat={() => transport.beat()} />}
+        <div className="stage-main">
         <FallingNotes
           song={song}
           transport={transport}
@@ -484,6 +566,7 @@ function Practice({
           {hud.waiting ? (
             <span className="waiting">
               {detector?.running && detector.kind === 'mic' && <i className="mic-dot" />}
+              {detector?.running && detector.kind === 'midi' && <i className="midi-icon">🎹</i>}
               Play
               {(['L', 'R'] as const).map((h) => {
                 const notes = hud.waiting
@@ -564,7 +647,20 @@ function Practice({
             {micError}
           </div>
         )}
-        {panel === 'loop' && <LoopPanel song={song} prefs={prefs} current={hud.measure} update={update} />}
+        {panel === 'loop' && (
+          <LoopPanel
+            song={song}
+            prefs={prefs}
+            current={hud.measure}
+            update={update}
+            tracker={tracker}
+            version={progressVersion}
+            onReset={() => {
+              tracker.data = {};
+              progressChanged();
+            }}
+          />
+        )}
         {panel === 'settings' && (
           <SettingsPanel
             song={song}
@@ -577,6 +673,7 @@ function Practice({
           />
         )}
         <div className="portrait-hint">Turn your phone sideways for the full keyboard.</div>
+        </div>
       </div>
     </div>
   );
@@ -597,11 +694,17 @@ function LoopPanel({
   prefs,
   current,
   update,
+  tracker,
+  onReset,
 }: {
   song: Song;
   prefs: SongPrefs;
   current: number;
   update: (p: Partial<SongPrefs>) => void;
+  tracker: ProgressTracker;
+  /** Changes whenever progress does, so this re-renders. */
+  version: number;
+  onReset: () => void;
 }) {
   const last = song.measures.length - 1;
   const loop = prefs.loop ?? { from: current, to: Math.min(last, current + 1), on: false };
@@ -622,6 +725,49 @@ function LoopPanel({
       </div>
       <button className={`btn wide ${loop.on ? 'on' : ''}`} onClick={() => set({ on: !loop.on })}>
         {loop.on ? 'Looping — tap to stop' : 'Start looping'}
+      </button>
+
+      <h3>Your measures</h3>
+      <p className="note">
+        From your last three times through each measure in Wait, Follow or Tempo. Tap a measure to loop it.
+      </p>
+      <div className="measure-grid">
+        {song.measures.map((m, i) => {
+          const st = statusOf(tracker.data[m.number]);
+          const best = tracker.data[m.number]?.bestCleanSpeed;
+          return (
+            <button
+              key={i}
+              className={`mcell ${st} ${loop.on && i >= loop.from && i <= loop.to ? 'in-loop' : ''} ${i === current ? 'here' : ''}`}
+              title={`Measure ${measureLabel(m)}: ${st === 'new' ? 'not practiced yet' : st}${best ? `, clean at ${Math.round(best * 100)}%` : ''}`}
+              onClick={() => update({ loop: { from: i, to: i, on: true } })}
+            >
+              {m.number}
+              {m.pass > 1 && <sup>′</sup>}
+            </button>
+          );
+        })}
+      </div>
+      <div className="legend">
+        <span className="mcell solid" /> solid <span className="mcell learning" /> learning <span className="mcell trouble" /> trouble{' '}
+        <span className="mcell new" /> not yet
+      </div>
+      {(() => {
+        const t = troubleLoop(song.measures, tracker.data);
+        return t ? (
+          <button className="btn wide" onClick={() => update({ loop: { ...t, on: true } })}>
+            Loop the trouble spot (m. {measureLabel(song.measures[t.from])}
+            {t.to > t.from ? `–${measureLabel(song.measures[t.to])}` : ''})
+          </button>
+        ) : null;
+      })()}
+      <button
+        className="btn small ghost"
+        onClick={() => {
+          if (confirm('Clear your progress on every measure of this song?')) onReset();
+        }}
+      >
+        Reset progress
       </button>
     </div>
   );
@@ -675,6 +821,16 @@ function SettingsPanel({
         />
       </div>
       <div className="row">
+        <button
+          className={`btn toggle ${prefs.showSheet ? 'on' : ''}`}
+          disabled={song.source !== 'musicxml'}
+          title={song.source !== 'musicxml' ? 'Sheet music needs a MusicXML file' : undefined}
+          onClick={() => update({ showSheet: !prefs.showSheet })}
+        >
+          Sheet music strip: {song.source !== 'musicxml' ? 'needs MusicXML' : prefs.showSheet ? 'on' : 'off'}
+        </button>
+      </div>
+      <div className="row">
         <button className={`btn toggle ${prefs.fullKeyboard ? 'on' : ''}`} onClick={() => update({ fullKeyboard: !prefs.fullKeyboard })}>
           {prefs.fullKeyboard ? 'All 88 keys' : 'Only the keys this song uses'}
         </button>
@@ -720,7 +876,7 @@ function SettingsPanel({
           <p className="note">How far apart a chord's notes (or your two hands) may be played and still count together.</p>
         </>
       )}
-      <button className="btn" onClick={onSetup}>Microphone setup…</button>
+      <button className="btn" onClick={onSetup}>Setup (microphone / MIDI)…</button>
       <button className="btn small ghost" onClick={() => update({ ...DEFAULT_PREFS, position: 0 })}>Reset settings for this song</button>
     </div>
   );

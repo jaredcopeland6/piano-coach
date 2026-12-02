@@ -25,7 +25,14 @@ Live: https://jaredcopeland6.github.io/piano-coach/
   down with you and never running ahead. **Tempo**: fixed speed, count-in,
   visual metronome, each note scored hit/miss with timing, a score per loop
   pass, and automatic slowdown after a rough pass (back up after clean ones).
-- M5: MIDI keyboards (not on iPhone), progress per measure, polish.
+- **M5 (done):** digital pianos over MIDI (Chrome/Edge on a computer or
+  Android; not iPhone), taking over from the mic automatically once allowed;
+  progress per measure (solid / learning / trouble, tap to loop, "loop the
+  trouble spot", summary in the song list); an "update available" banner;
+  keyboard shortcuts (Space, ← →, L/B/R, Esc); and the optional sheet-music
+  strip (OpenSheetMusicDisplay) with a cursor that follows repeats.
+- Still open from the original plan: the stretch goal (turn an audio file you
+  own into notes with Basic Pitch).
 
 Known limit: when two notes share almost all their overtones (an octave, or
 a note and the 12th above), playing only the lower one can count both.
