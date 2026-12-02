@@ -14,7 +14,9 @@
   "dependencies": {
     "@tonejs/midi": "^2.0.28",
     "fflate": "^0.8.3",
+    "fft.js": "^4.0.4",
     "idb": "^8.0.4",
+    "pitchy": "^4.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tone": "^15.1.22"
