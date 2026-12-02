@@ -19,6 +19,8 @@ export class WaitController {
   private armedAt = 0;
   private offs: (() => void)[] = [];
   current: Step | null = null;
+  /** Notes of the current step heard so far (chords can arrive a note at a time). */
+  heard = new Set<number>();
   stats: WaitStats = { hits: 0, lastWait: 0 };
   onChange: (() => void) | null = null;
 
@@ -37,6 +39,10 @@ export class WaitController {
       }),
       det.on((ev) => {
         if (ev.type === 'match' && ev.id === this.id) this.onMatch();
+        if (ev.type === 'progress' && ev.id === this.id) {
+          this.heard = new Set(ev.got);
+          this.onChange?.();
+        }
       }),
     );
     this.resetTo(t.beat());
@@ -55,6 +61,7 @@ export class WaitController {
   }
 
   private arm() {
+    this.heard = new Set();
     const s = this.steps[this.idx];
     const loopEnd = this.t.loop?.end ?? Infinity;
     if (!s || s.beat >= loopEnd - 1e-6) {

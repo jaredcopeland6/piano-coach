@@ -3,7 +3,6 @@
 
 import { Emitter, type DetectorEvent, type Expectation, type NoteDetector } from './NoteDetector';
 
-const CHORD_WINDOW = 1.0;
 
 export class TapDetector implements NoteDetector {
   readonly kind = 'tap' as const;
@@ -11,6 +10,8 @@ export class TapDetector implements NoteDetector {
   private events = new Emitter<DetectorEvent>();
   private exp: (Expectation & { done: boolean }) | null = null;
   private presses: { pitch: number; time: number }[] = [];
+  /** Seconds a chord's taps may be spread over (follows the "Chords" setting). */
+  chordWindow = 0.6;
 
   constructor(private now: () => number) {}
 
@@ -41,13 +42,16 @@ export class TapDetector implements NoteDetector {
     this.events.emit({ type: 'strike', pitch, time, rise: 20, level: 30 });
     const e = this.exp;
     if (!e || e.done) return;
-    this.presses = this.presses.filter((p) => time - p.time <= CHORD_WINDOW && p.pitch !== pitch);
+    this.presses = this.presses.filter((p) => time - p.time <= this.chordWindow && p.pitch !== pitch);
     this.presses.push({ pitch, time });
-    if (e.pitches.every((p) => this.presses.some((x) => x.pitch === p))) {
-      e.done = true;
-      const first = Math.min(...this.presses.map((x) => x.time));
-      this.presses = [];
-      this.events.emit({ type: 'match', id: e.id, pitches: e.pitches, time, firstStrike: first });
+    const got = e.pitches.filter((p) => this.presses.some((x) => x.pitch === p));
+    if (got.length < e.pitches.length) {
+      if (got.length) this.events.emit({ type: 'progress', id: e.id, got });
+      return;
     }
+    e.done = true;
+    const first = Math.min(...this.presses.map((x) => x.time));
+    this.presses = [];
+    this.events.emit({ type: 'match', id: e.id, pitches: e.pitches, time, firstStrike: first });
   }
 }

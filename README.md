@@ -15,8 +15,16 @@ Live: https://jaredcopeland6.github.io/piano-coach/
   microphone setup screen (room noise, tuning offset, sensitivity per octave,
   live view, test notes, WAV recording), WAIT mode (stops at each note until
   you play it; catches up if you play ahead; left hand plays along).
-- M3: tune chords and both hands on your real piano. M4: FOLLOW mode.
-  M5: MIDI keyboards (not on iPhone), progress.
+- **M3 (done):** chords and both hands in WAIT mode. A chord's notes can
+  arrive in any order within a chosen spread (left hand then right is fine),
+  and each note gets a tick as it's heard. Low notes can be "assumed".
+  Recordings named after their notes (`C3+G3+E5__x.wav`) in
+  `tests/fixtures/recorded/` become tests automatically.
+- M4: FOLLOW mode and TEMPO mode (with auto-slowdown after repeated misses).
+  M5: MIDI keyboards (not on iPhone), progress per measure, polish.
+
+Known limit: when two notes share almost all their overtones (an octave, or
+a note and the 12th above), playing only the lower one can count both.
 
 ## How listening works
 

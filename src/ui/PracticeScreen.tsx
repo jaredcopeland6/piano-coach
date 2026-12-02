@@ -15,11 +15,13 @@ import {
   getPrefs,
   getSong,
   savePrefs,
+  saveListenSettings,
   saveSong,
   type ListenSettings,
   type SongPrefs,
 } from '../store/db';
 import { FallingNotes } from './FallingNotes';
+import { CHORD_WINDOWS, stepAssume } from './listenUtils';
 import { useWakeLock } from './useWakeLock';
 
 const HANDS: Record<SongPrefs['practice'], Hand[]> = { L: ['L'], R: ['R'], both: ['L', 'R'] };
@@ -76,6 +78,9 @@ function Practice({
   const [panel, setPanel] = useState<'none' | 'loop' | 'settings'>('none');
   const [hud, setHud] = useState({ measure: 0, playing: false, loopCount: 0, next: '', waiting: '' });
   const [listen, setListen] = useState<ListenSettings | null>(null);
+  const listenRef = useRef(listen);
+  listenRef.current = listen;
+  if (listen) tap.chordWindow = listen.config.chordWindowSec;
   const [micError, setMicError] = useState<string | null>(null);
   const waitRef = useRef<WaitController | null>(null);
   const heardRef = useRef(new Map<number, number>());
@@ -114,6 +119,17 @@ function Practice({
   }, [transport, initial.position, song.totalBeats]);
 
   const update = useCallback((patch: Partial<SongPrefs>) => setPrefsState((p) => ({ ...p, ...patch })), []);
+
+  /** Change a listening setting (shared with Mic setup) and apply it right away. */
+  const updateListenConfig = useCallback((patch: Partial<ListenSettings['config']>) => {
+    setListen((l) => {
+      if (!l) return l;
+      const next = { ...l, config: { ...l.config, ...patch } };
+      saveListenSettings(next);
+      mic.setConfig(next.config);
+      return next;
+    });
+  }, []);
 
   const steps = useMemo(() => ({ L: buildSteps(song.notes, ['L']), R: buildSteps(song.notes, ['R']) }), [song]);
 
@@ -159,7 +175,14 @@ function Practice({
         })
         .join('|');
       const w = waitRef.current;
-      const waiting = transport.isWaiting && w?.current ? w.current.notes.map(noteLabel).join(' ') : '';
+      const below = listenRef.current?.config.assumeBelow ?? 0;
+      // "R:E4:got|L:C3:need|L:C2:assumed" — what to play, and what's been heard.
+      const waiting =
+        transport.isWaiting && w?.current
+          ? w.current.notes
+              .map((n) => `${n.hand}:${noteLabel(n)}:${below && n.pitch < below ? 'assumed' : w.heard.has(n.pitch) ? 'got' : 'need'}`)
+              .join('|')
+          : '';
       setHud((h) =>
         h.measure === measure &&
         h.playing === transport.isPlaying &&
@@ -216,18 +239,20 @@ function Practice({
   const toggleMode = () => {
     transport.pause();
     if (prefs.mode === 'wait') {
-      update({ mode: 'listen' });
+      update({ mode: 'listen', hear: prefs.practice === 'both' ? { L: true, R: true } : prefs.hear });
       return;
     }
-    // WAIT mode starts with the right hand; the left hand plays along.
-    const practice = prefs.practice === 'both' ? 'R' : prefs.practice;
-    update({ mode: 'wait', practice, hear: { L: practice === 'R', R: practice === 'L' } });
+    // In WAIT mode the app plays only the hand you're not practicing.
+    const p = prefs.practice;
+    update({ mode: 'wait', hear: p === 'both' ? { L: false, R: false } : { L: p === 'R', R: p === 'L' } });
   };
 
-  const getWaiting = useCallback(
-    () => (transport.isWaiting && waitRef.current?.current ? waitRef.current.current.notes.map((n) => n.pitch) : []),
-    [transport],
-  );
+  const getWaiting = useCallback(() => {
+    const w = waitRef.current;
+    if (!transport.isWaiting || !w?.current) return [];
+    const below = listenRef.current?.config.assumeBelow ?? 0;
+    return w.current.notes.map((n) => n.pitch).filter((p) => !w.heard.has(p) && !(below && p < below));
+  }, [transport]);
   const getHeard = useCallback(() => {
     const now = performance.now();
     const out = new Map<number, number>();
@@ -242,8 +267,12 @@ function Practice({
   const setPractice = (practice: SongPrefs['practice']) =>
     update({
       practice,
-      // Hear the hand you're NOT playing; for both hands, hear everything.
-      hear: practice === 'both' ? { L: true, R: true } : { L: practice === 'R', R: practice === 'L' },
+      // Hear the hand you're NOT playing. Both hands: in WAIT mode you play
+      // everything, so the app is silent; otherwise it plays everything.
+      hear:
+        practice === 'both'
+          ? { L: prefs.mode !== 'wait', R: prefs.mode !== 'wait' }
+          : { L: practice === 'R', R: practice === 'L' },
     });
 
   const practiceHands = HANDS[prefs.practice];
@@ -318,7 +347,25 @@ function Practice({
           {hud.waiting ? (
             <span className="waiting">
               {detector?.running && detector.kind === 'mic' && <i className="mic-dot" />}
-              Play <b>{hud.waiting}</b>
+              Play
+              {(['L', 'R'] as const).map((h) => {
+                const notes = hud.waiting
+                  .split('|')
+                  .map((x) => x.split(':'))
+                  .filter(([hand]) => hand === h);
+                if (!notes.length) return null;
+                return (
+                  <span key={h} className={`wait-hand hand-${h}`}>
+                    <b>{h}</b>
+                    {notes.map(([, name, state], i) => (
+                      <span key={i} className={`wait-note ${state}`} title={state === 'assumed' ? 'Not listened for (too low)' : undefined}>
+                        {state === 'got' ? '✓' : ''}
+                        {name}
+                      </span>
+                    ))}
+                  </span>
+                );
+              })}
             </span>
           ) : null}
           {!hud.waiting && hud.next
@@ -338,7 +385,15 @@ function Practice({
         )}
         {panel === 'loop' && <LoopPanel song={song} prefs={prefs} current={hud.measure} update={update} />}
         {panel === 'settings' && (
-          <SettingsPanel song={song} prefs={prefs} update={update} onSongChange={onSongChange} onSetup={onSetup} />
+          <SettingsPanel
+            song={song}
+            prefs={prefs}
+            update={update}
+            onSongChange={onSongChange}
+            onSetup={onSetup}
+            listen={listen}
+            onListenConfig={updateListenConfig}
+          />
         )}
         <div className="portrait-hint">Turn your phone sideways for the full keyboard.</div>
       </div>
@@ -397,12 +452,16 @@ function SettingsPanel({
   update,
   onSongChange,
   onSetup,
+  listen,
+  onListenConfig,
 }: {
   song: Song;
   prefs: SongPrefs;
   update: (p: Partial<SongPrefs>) => void;
   onSongChange: (s: Song) => void;
   onSetup: () => void;
+  listen: ListenSettings | null;
+  onListenConfig: (p: Partial<ListenSettings['config']>) => void;
 }) {
   const resplit = async (p: number) => {
     const s = splitHands(song, p);
@@ -449,7 +508,37 @@ function SettingsPanel({
           </div>
         </>
       )}
-      <h3>Listening</h3>
+      <h3>Listening (WAIT mode)</h3>
+      {listen && (
+        <>
+          <div className="row">
+            <span className="lbl">Skip below</span>
+            <Stepper
+              value={listen.config.assumeBelow}
+              label={listen.config.assumeBelow ? pitchName(listen.config.assumeBelow) : 'off'}
+              min={0}
+              max={60}
+              onChange={(v) => onListenConfig({ assumeBelow: stepAssume(listen.config.assumeBelow, v > listen.config.assumeBelow ? 1 : -1) })}
+            />
+          </div>
+          <p className="note">Notes below this aren't listened for, just taken as played. Handy if low left-hand notes get missed.</p>
+          <div className="row">
+            <span className="lbl">Chords</span>
+            <div className="seg">
+              {CHORD_WINDOWS.map((w) => (
+                <button
+                  key={w.sec}
+                  className={listen.config.chordWindowSec === w.sec ? 'on' : ''}
+                  onClick={() => onListenConfig({ chordWindowSec: w.sec })}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="note">How far apart a chord's notes (or your two hands) may be played and still count together.</p>
+        </>
+      )}
       <button className="btn" onClick={onSetup}>Microphone setup…</button>
       <button className="btn small ghost" onClick={() => update({ ...DEFAULT_PREFS, position: 0 })}>Reset settings for this song</button>
     </div>

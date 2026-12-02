@@ -80,7 +80,10 @@ const db = () =>
 
 export async function getListenSettings(): Promise<ListenSettings> {
   const s = await (await db()).get('settings', 'listen');
-  return { ...DEFAULT_LISTEN, ...s, config: { ...DEFAULT_CONFIG, ...s?.config } };
+  const config = { ...DEFAULT_CONFIG, ...s?.config };
+  // M2 saved 0.25 s as its default chord spread; M3's default (for two hands) is 0.6 s.
+  if (config.chordWindowSec === 0.25) config.chordWindowSec = DEFAULT_CONFIG.chordWindowSec;
+  return { ...DEFAULT_LISTEN, ...s, config };
 }
 
 export async function saveListenSettings(s: ListenSettings): Promise<void> {

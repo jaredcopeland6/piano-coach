@@ -398,7 +398,7 @@ input:focus-visible {
   pointer-events: none;
 }
 
-.next-notes span {
+.next-notes > span {
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -757,4 +757,33 @@ input:focus-visible {
   color: var(--text);
   border-color: var(--danger);
   white-space: normal;
+}
+
+.wait-hand {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: 10px;
+  align-items: baseline;
+}
+
+.wait-hand.hand-R b {
+  color: var(--hand-r);
+}
+
+.wait-hand.hand-L b {
+  color: var(--hand-l);
+}
+
+.wait-note {
+  font-weight: 750;
+}
+
+.wait-note.got {
+  color: #7ad69a;
+}
+
+.wait-note.assumed {
+  color: var(--text-dim);
+  font-weight: 500;
+  text-decoration: underline dotted;
 }
