@@ -12,7 +12,7 @@ export interface Clock {
   now(): number;
 }
 
-export type TransportEvent = 'play' | 'pause' | 'seek' | 'wrap' | 'end' | 'speed';
+export type TransportEvent = 'play' | 'pause' | 'seek' | 'jump' | 'wrap' | 'end' | 'speed';
 
 export interface Loop {
   start: number;
@@ -25,6 +25,7 @@ export class Transport {
   private anchorBeat = 0;
   private _speed = 1;
   private _loop: Loop | null = null;
+  private _hold: number | null = null;
   private listeners = new Set<(e: TransportEvent) => void>();
   loopCount = 0;
 
@@ -55,6 +56,31 @@ export class Transport {
     return this._loop;
   }
 
+  /** WAIT mode: the beat the playhead stops at until you play it (null = none). */
+  get hold() {
+    return this._hold;
+  }
+
+  /** True while playing but stopped at the hold point, waiting for you. */
+  get isWaiting(): boolean {
+    return this.playing && this._hold !== null && this.rawBeatAt(this.clock.now()) >= this._hold;
+  }
+
+  /**
+   * Set where the playhead must stop. If it was already stopped at the old
+   * hold, it moves on from there now (not from where the clock would have it).
+   */
+  setHold(beat: number | null) {
+    if (this.playing) this.anchor(this.beat());
+    this._hold = beat;
+  }
+
+  /** Move while playing without counting as a seek (e.g. you played ahead). */
+  jump(beat: number) {
+    this.anchor(beat);
+    this.emit('jump');
+  }
+
   /** Current position in beats. */
   beat(): number {
     if (!this.playing) return this.anchorBeat;
@@ -64,6 +90,11 @@ export class Transport {
   /** Where the playhead will be at clock time `t` if nothing changes. */
   beatAtTime(t: number): number {
     if (!this.playing) return this.anchorBeat;
+    const raw = this.rawBeatAt(t);
+    return this._hold !== null && raw > this._hold ? Math.max(this._hold, this.anchorBeat) : raw;
+  }
+
+  private rawBeatAt(t: number): number {
     const sec = this.map.secondsAt(this.anchorBeat) + (t - this.anchorTime) * this._speed;
     return this.map.beatAt(sec);
   }
@@ -135,11 +166,14 @@ export class Transport {
     if (this._loop) {
       let guard = 0;
       while (this.beatAtTime(now) >= this._loop.end && guard++ < 1000) {
-        // Re-anchor at the exact moment the end was reached, not "now",
-        // so the next pass keeps perfect time.
-        this.anchor(this._loop.start, this.timeOfBeat(this._loop.end));
+        // Re-anchor at the exact moment the end was reached, not "now", so
+        // the next pass keeps perfect time. (If we were held waiting at the
+        // end, the next pass starts now.)
+        const heldAtEnd = this._hold !== null && this.rawBeatAt(now) > this._hold;
+        this.anchor(this._loop.start, heldAtEnd ? now : this.timeOfBeat(this._loop.end));
         this.loopCount++;
         jumped = true;
+        if (heldAtEnd) this._hold = null;
       }
       if (jumped) this.emit('wrap');
     } else if (this.beatAtTime(now) >= this.totalBeats) {

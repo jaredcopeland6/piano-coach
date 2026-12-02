@@ -15,6 +15,8 @@ const TICK_MS = 25;
 
 export class Player {
   hear: Record<Hand, boolean> = { L: true, R: true };
+  /** Told about every note the speaker will play (so the mic can ignore it). */
+  onSchedule: ((pitch: number, time: number) => void) | null = null;
   private scheduledTo = 0;
   private nextPassTo: number | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -33,6 +35,11 @@ export class Player {
         return;
       }
       if (e === 'speed') return;
+      if (e === 'jump') {
+        this.scheduledTo = transport.beat();
+        this.nextPassTo = null;
+        return;
+      }
       if (e !== 'play') this.sink.stopAll();
       this.scheduledTo = transport.beat();
       this.nextPassTo = null;
@@ -58,7 +65,9 @@ export class Player {
     const horizonT = this.now() + LOOKAHEAD;
     const horizon = t.beatAtTime(horizonT);
     const loop = t.loop;
-    if (loop && horizon >= loop.end) {
+    // (While WAIT mode holds at the loop end, don't pre-schedule the next pass:
+    // it starts only when you've played.)
+    if (loop && horizon >= loop.end && t.hold === null) {
       this.schedule(this.scheduledTo, loop.end, (b) => t.timeOfBeat(b));
       this.scheduledTo = loop.end;
       // The next pass starts the instant this one ends.
@@ -81,12 +90,9 @@ export class Player {
       const n = this.notes[i];
       if (n.startBeat >= to) break;
       if (!this.hear[n.hand]) continue;
-      this.sink.play(
-        n.pitch,
-        this.transport.spanSeconds(n.startBeat, n.durationBeats),
-        Math.max(now, timeOf(n.startBeat)),
-        n.velocity ?? 0.7,
-      );
+      const time = Math.max(now, timeOf(n.startBeat));
+      this.sink.play(n.pitch, this.transport.spanSeconds(n.startBeat, n.durationBeats), time, n.velocity ?? 0.7);
+      this.onSchedule?.(n.pitch, time);
     }
   }
 }
