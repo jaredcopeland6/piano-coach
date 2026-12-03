@@ -1,0 +1,352 @@
+// Finding the on-screen keyboard in a "falling notes" tutorial video, and
+// working out which key is which.
+//
+// 1. detectKeyboard: look for the band of rows that look like piano keys:
+//    rows striped with black keys, then rows of plain white keys below them.
+// 2. buildLayout: in that box, find the black keys. Their spacing pattern
+//    (groups of two and three) says where the Cs and Fs are, and a straight-
+//    line fit gives every key's position, even keys that were hard to see.
+//    Which octave is a guess (the keyboard's middle is put near middle C) that
+//    the reader can shift.
+// 3. sampleFrame: for each key, average the colour of the key itself and of a
+//    spot just above the keyboard where the falling bars land.
+//
+// All positions are kept as fractions of the frame (0–1), so they still fit
+// when the video is drawn at a different size.
+
+import { lum, type Img } from './image';
+
+export interface KeyboardBox {
+  x0: number;
+  x1: number;
+  /** Top edge of the keys. */
+  yTop: number;
+  /** Bottom edge of the keys. */
+  yBottom: number;
+  /** The row just above the keyboard where falling bars are watched. */
+  barY: number;
+}
+
+export interface VideoKey {
+  pitch: number;
+  black: boolean;
+  /** Centre, as a fraction of the frame width. */
+  x: number;
+  /** Half the width to average over on the key itself. */
+  keyHalf: number;
+  /** Half the width to average over in the bar row. */
+  barHalf: number;
+}
+
+export interface KeyLayout {
+  box: KeyboardBox;
+  keys: VideoKey[];
+  /** Rows to sample black and white keys at (fractions of the frame height). */
+  blackY: number;
+  whiteY: number;
+  /** Width of one white key, as a fraction of the frame width. */
+  unit: number;
+  /** Octave shift the reader applied to the automatic guess. */
+  octaveShift: number;
+}
+
+// Where the black keys sit within an octave, in white-key widths from C.
+const BLACK_SPOTS = new Set([1, 2, 4, 5, 6]);
+const WHITE_SEMITONES = [0, 2, 4, 5, 7, 9, 11];
+/** White keys counted from C0: C4 (middle C) is 28, so E4/F4's border is 31. */
+const MIDDLE = 31;
+const A0 = 5;
+const C8 = 56;
+
+/** Pitch of a white key counted from C0 (C0 = 0, D0 = 1, … C4 = 28). */
+export function whitePitch(w: number): number {
+  const oct = Math.floor(w / 7);
+  return 12 * (oct + 1) + WHITE_SEMITONES[((w % 7) + 7) % 7];
+}
+
+interface RowInfo {
+  y: number;
+  a: number;
+  b: number;
+  darkFrac: number;
+  darkRuns: number;
+}
+
+/** The longest stretch of the row that could be keyboard, and how striped it is. */
+function rowInfo(img: Img, y: number): RowInfo {
+  const { width: W, data } = img;
+  const maxDark = Math.max(3, W * 0.05);
+  let best = { a: 0, b: 0, dark: 0, runs: 0 };
+  let a = -1;
+  let dark = 0;
+  let runs = 0;
+  let run = 0;
+  const close = (end: number) => {
+    if (a >= 0 && end - a > best.b - best.a) best = { a, b: end, dark, runs };
+  };
+  for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    const isBright = lum(data[i], data[i + 1], data[i + 2]) > 120;
+    if (isBright) {
+      if (a < 0) {
+        a = x;
+        dark = 0;
+        runs = 0;
+      } else if (run > 0) {
+        dark += run;
+        if (run >= 2) runs++;
+      }
+      run = 0;
+    } else if (a >= 0) {
+      run++;
+      if (run > maxDark) {
+        close(x - run + 1);
+        a = -1;
+        run = 0;
+      }
+    }
+  }
+  close(W - run);
+  const len = best.b - best.a;
+  return { y, a: best.a, b: best.b, darkFrac: len > 0 ? best.dark / len : 1, darkRuns: best.runs };
+}
+
+/** Find the keyboard in a frame where it's visible (ideally with no keys lit). */
+export function detectKeyboard(img: Img): KeyboardBox | null {
+  const { width: W, height: H } = img;
+  const kinds: ('black' | 'white' | null)[] = new Array(H).fill(null);
+  const infos: RowInfo[] = [];
+  for (let y = Math.floor(H * 0.3); y < H; y++) {
+    const r = rowInfo(img, y);
+    infos[y] = r;
+    const long = r.b - r.a >= W * 0.3;
+    if (long && r.darkFrac < 0.2) kinds[y] = 'white';
+    else if (long && r.darkFrac > 0.25 && r.darkFrac < 0.7 && r.darkRuns >= 5) kinds[y] = 'black';
+  }
+  let best: { top: number; bottom: number; score: number } | null = null;
+  for (let y = 0; y < H; y++) {
+    if (kinds[y] !== 'black') continue;
+    if (kinds[y - 1] === 'black') continue; // only start at the top of a striped band
+    let yb = y;
+    while (yb + 1 < H && kinds[yb + 1] === 'black') yb++;
+    const blackRows = yb - y + 1;
+    // A seam of a row or two may sit between the black keys' bottoms and the white rows.
+    let yw = yb + 1;
+    while (yw < H && yw <= yb + 3 && kinds[yw] !== 'white') yw++;
+    if (kinds[yw] !== 'white') continue;
+    let ye = yw;
+    let misses = 0;
+    while (ye + 1 < H && (kinds[ye + 1] === 'white' || (misses < 2 && ye + 2 < H && kinds[ye + 2] === 'white'))) {
+      if (kinds[ye + 1] !== 'white') misses++;
+      ye++;
+    }
+    const whiteRows = ye - yw + 1;
+    if (blackRows < 3 || whiteRows < 2) continue;
+    const score = blackRows + whiteRows;
+    if (!best || score > best.score) best = { top: y, bottom: ye, score };
+  }
+  if (!best) return null;
+  const whites = infos.slice(best.bottom - Math.max(1, Math.floor((best.bottom - best.top) * 0.2)), best.bottom + 1).filter(Boolean);
+  const as = whites.map((r) => r.a).sort((p, q) => p - q);
+  const bs = whites.map((r) => r.b).sort((p, q) => p - q);
+  const x0 = as[as.length >> 1] / W;
+  const x1 = bs[bs.length >> 1] / W;
+  const yTop = best.top / H;
+  const yBottom = (best.bottom + 1) / H;
+  return { x0, x1, yTop, yBottom, barY: defaultBarY(yTop, yBottom) };
+}
+
+/** A little above the keys: clear of the red felt strip and the sparks some videos draw there. */
+export function defaultBarY(yTop: number, yBottom: number): number {
+  return Math.max(0.01, yTop - Math.max(0.025, (yBottom - yTop) * 0.15));
+}
+
+interface Run {
+  c: number;
+  w: number;
+}
+
+function darkRunsIn(img: Img, y: number, x0: number, x1: number): Run[] {
+  const { width: W, data } = img;
+  const ls: number[] = [];
+  for (let x = x0; x < x1; x++) {
+    const i = (y * W + x) * 4;
+    ls.push(lum(data[i], data[i + 1], data[i + 2]));
+  }
+  const sorted = [...ls].sort((p, q) => p - q);
+  const lo = sorted[Math.floor(sorted.length * 0.1)];
+  const hi = sorted[Math.floor(sorted.length * 0.9)];
+  if (hi - lo < 40) return [];
+  const t = (lo + hi) / 2;
+  const runs: Run[] = [];
+  let s = -1;
+  for (let k = 0; k <= ls.length; k++) {
+    const isDark = k < ls.length && ls[k] < t;
+    if (isDark && s < 0) s = k;
+    else if (!isDark && s >= 0) {
+      runs.push({ c: x0 + (s + k - 1) / 2, w: k - s });
+      s = -1;
+    }
+  }
+  return runs;
+}
+
+/**
+ * Work out every key's position from the keyboard box. Fails (returns a
+ * reason) when the black keys can't be found or their pattern doesn't fit.
+ */
+export function buildLayout(img: Img, box: KeyboardBox, octaveShift = 0): KeyLayout | { error: string } {
+  const { width: W, height: H } = img;
+  const px0 = Math.max(0, Math.round(box.x0 * W));
+  const px1 = Math.min(W, Math.round(box.x1 * W));
+  const h = box.yBottom - box.yTop;
+  const blackY = box.yTop + h * 0.3;
+  const whiteY = box.yTop + h * 0.85;
+  // Black keys: look on a few rows and keep the row that shows the most.
+  let runs: Run[] = [];
+  for (const f of [0.2, 0.3, 0.4]) {
+    const y = Math.min(H - 1, Math.round((box.yTop + h * f) * H));
+    const r = darkRunsIn(img, y, px0, px1);
+    // Drop the thin lines between white keys: black keys are several times wider.
+    const ws = r.map((q) => q.w).sort((p, q) => p - q);
+    const wide = ws[Math.floor(ws.length * 0.8)] ?? 0;
+    const kept = r.filter((q) => q.w >= Math.max(2, wide * 0.45));
+    if (kept.length > runs.length) runs = kept;
+  }
+  if (runs.length < 4) return { error: "Couldn't find the black keys. Move the box so it covers the keys, on a frame where few keys are lit." };
+
+  const gaps = runs.slice(1).map((r, i) => r.c - runs[i].c);
+  const sortedGaps = [...gaps].sort((p, q) => p - q);
+  const s0 = sortedGaps[Math.floor(sortedGaps.length * 0.25)];
+  const ones = gaps.filter((g) => g > s0 * 0.75 && g < s0 * 1.3);
+  const s = ones.reduce((t, g) => t + g, 0) / ones.length;
+  const U = [0];
+  for (const g of gaps) U.push(U[U.length - 1] + Math.max(1, Math.round(g / s)));
+
+  // Which white-key boundary is the first black key on? Try all seven.
+  let shift = 0;
+  let bestFit = -1;
+  let tie = false;
+  for (let c = 0; c < 7; c++) {
+    const fit = U.filter((u) => BLACK_SPOTS.has((u + c) % 7)).length;
+    if (fit > bestFit) {
+      bestFit = fit;
+      shift = c;
+      tie = false;
+    } else if (fit === bestFit) tie = true;
+  }
+  if (tie || bestFit < U.length * 0.8) {
+    return { error: "The black keys don't make a piano pattern here. Try a frame with fewer keys lit, or adjust the box." };
+  }
+
+  // Straight-line fit: x = a + b·u (u in white-key widths from some C).
+  const us = U.map((u) => u + shift);
+  const n = us.length;
+  const mu = us.reduce((t, u) => t + u, 0) / n;
+  const mx = runs.reduce((t, r) => t + r.c, 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  us.forEach((u, i) => {
+    sxy += (u - mu) * (runs[i].c - mx);
+    sxx += (u - mu) ** 2;
+  });
+  const b = sxy / sxx;
+  const a = mx - b * mu;
+
+  const nL = Math.round((px0 - a) / b);
+  const nR = Math.round((px1 - a) / b) - 1;
+  if (nR - nL < 6) return { error: 'The keyboard looks too small. Make the box cover all the keys.' };
+  let k = Math.round((MIDDLE - (nL + nR + 1) / 2) / 7) + octaveShift;
+  // Keep it on a real piano.
+  while (nL + 7 * k < A0) k++;
+  while (nR + 7 * k > C8) k--;
+
+  const keys: VideoKey[] = [];
+  const unit = b / W;
+  const found = runs.map((r, i) => ({ u: us[i], c: r.c }));
+  for (let w = nL; w <= nR; w++) {
+    keys.push({
+      pitch: whitePitch(w + 7 * k),
+      black: false,
+      x: (a + b * (w + 0.5)) / W,
+      keyHalf: unit * 0.25,
+      barHalf: unit * 0.15,
+    });
+    const boundary = w + 1;
+    if (boundary <= nR && BLACK_SPOTS.has(((boundary % 7) + 7) % 7)) {
+      const seen = found.find((f) => f.u === boundary);
+      keys.push({
+        pitch: whitePitch(w + 7 * k) + 1,
+        black: true,
+        x: (seen ? seen.c : a + b * boundary) / W,
+        keyHalf: unit * 0.13,
+        barHalf: unit * 0.1,
+      });
+    }
+  }
+  return { box, keys, blackY, whiteY, unit, octaveShift };
+}
+
+export const SAMPLE_BYTES = 6;
+
+/**
+ * Average colours for every key into `out` at `offset`: bar-row RGB then
+ * key RGB, 6 bytes per key.
+ */
+export function sampleFrame(img: Img, layout: KeyLayout, out: Uint8Array, offset: number) {
+  const { width: W, height: H } = img;
+  const rowOf = (f: number) => Math.min(H - 2, Math.max(1, Math.round(f * H)));
+  const barRow = rowOf(layout.box.barY);
+  const blackRow = rowOf(layout.blackY);
+  const whiteRow = rowOf(layout.whiteY);
+  const at = (i: number) => offset + i * SAMPLE_BYTES;
+  layout.keys.forEach((k, i) => {
+    const cx = k.x * W;
+    avg(img, cx - Math.max(1, k.keyHalf * W), cx + Math.max(1, k.keyHalf * W), k.black ? blackRow : whiteRow, out, at(i) + 3);
+    if (!k.black) avg(img, cx - Math.max(1, k.barHalf * W), cx + Math.max(1, k.barHalf * W), barRow, out, at(i));
+  });
+  // The bar row's usual colour (the background between bars), from the white keys.
+  const ch: number[][] = [[], [], []];
+  layout.keys.forEach((k, i) => {
+    if (!k.black) for (let c = 0; c < 3; c++) ch[c].push(out[at(i) + c]);
+  });
+  const bg = ch.map((v) => v.sort((p, q) => p - q)[v.length >> 1]);
+  // A white key's bar is as wide as the key and reaches under its black
+  // neighbours, so it can cover one side of a black key's spot. A black key's
+  // own bar covers both sides: keep whichever side looks more like background.
+  const side = new Uint8Array(6);
+  layout.keys.forEach((k, i) => {
+    if (!k.black) return;
+    const cx = k.x * W;
+    const half = Math.max(2, k.barHalf * W);
+    avg(img, cx - half, cx, barRow, side, 0);
+    avg(img, cx, cx + half, barRow, side, 3);
+    const d = (o: number) => Math.hypot(side[o] - bg[0], side[o + 1] - bg[1], side[o + 2] - bg[2]);
+    const o = d(0) <= d(3) ? 0 : 3;
+    out[at(i)] = side[o];
+    out[at(i) + 1] = side[o + 1];
+    out[at(i) + 2] = side[o + 2];
+  });
+}
+
+function avg(img: Img, xFrom: number, xTo: number, row: number, out: Uint8Array, at: number) {
+  const { width: W, data } = img;
+  const xa = Math.max(0, Math.round(xFrom));
+  const xb = Math.min(W - 1, Math.max(xa, Math.round(xTo)));
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let n = 0;
+  for (let y = row - 1; y <= row + 1; y++) {
+    for (let x = xa; x <= xb; x++) {
+      const i = (y * W + x) * 4;
+      r += data[i];
+      g += data[i + 1];
+      b += data[i + 2];
+      n++;
+    }
+  }
+  out[at] = r / n;
+  out[at + 1] = g / n;
+  out[at + 2] = b / n;
+}

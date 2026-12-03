@@ -91,7 +91,7 @@ export function parseMidi(bytes: Uint8Array, fileName: string, splitPoint = MIDD
   );
 }
 
-function buildMeasures(sigs: { beat: number; beats: number }[], lastBeat: number): MeasureInfo[] {
+export function buildMeasures(sigs: { beat: number; beats: number }[], lastBeat: number): MeasureInfo[] {
   const changes = sigs.length ? [...sigs].sort((a, b) => a.beat - b.beat) : [{ beat: 0, beats: 4 }];
   if (changes[0].beat > 0) changes.unshift({ beat: 0, beats: 4 });
   const out: MeasureInfo[] = [];

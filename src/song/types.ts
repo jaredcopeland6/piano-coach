@@ -36,13 +36,14 @@ export interface TempoPoint {
   bpm: number;
 }
 
-export type HandSource = 'staff' | 'track' | 'split';
+/** staff/track = from the file · color = from the video's note colours · split = by pitch. */
+export type HandSource = 'staff' | 'track' | 'color' | 'split';
 
 export interface Song {
   id: string;
   title: string;
   fileName: string;
-  source: 'musicxml' | 'midi';
+  source: 'musicxml' | 'midi' | 'video';
   notes: NoteEvent[];
   measures: MeasureInfo[];
   tempos: TempoPoint[];
