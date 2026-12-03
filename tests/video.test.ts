@@ -175,3 +175,62 @@ describe('making a song from the notes', () => {
     expect(song.measures.length).toBe(2);
   });
 });
+
+/**
+ * A portrait screen recording of the YouTube app: status bar, the video in a
+ * band near the top, then a white page of titles and thumbnails below it.
+ */
+function phoneRecording(dark = false) {
+  const vw = 480;
+  const vh = 270;
+  const video = blankImg(vw, vh);
+  renderFakeFrame(video, [], 0, { ...FULL, width: vw, height: vh });
+  const W = 480;
+  const H = 1040;
+  const img = blankImg(W, H);
+  const page = dark ? 15 : 255;
+  const ink = dark ? 235 : 20;
+  const fill = (xa: number, ya: number, xb: number, yb: number, v: number | [number, number, number]) => {
+    for (let y = ya; y < yb; y++)
+      for (let x = xa; x < xb; x++) {
+        const i = (y * W + x) * 4;
+        const c = typeof v === 'number' ? [v, v, v] : v;
+        img.data[i] = c[0];
+        img.data[i + 1] = c[1];
+        img.data[i + 2] = c[2];
+        img.data[i + 3] = 255;
+      }
+  };
+  fill(0, 0, W, H, page);
+  fill(0, 0, W, 60, 0); // status bar
+  const top = 60;
+  for (let y = 0; y < vh; y++) img.data.set(video.data.subarray(y * vw * 4, (y + 1) * vw * 4), ((top + y) * W) * 4);
+  // Lines of "words" under the video, and thumbnails.
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let y = top + vh + 20; y < H - 200; y += 26) {
+    for (let x = 12; x < W - 30; ) {
+      const w = 12 + Math.floor(rnd() * 40);
+      fill(x, y, Math.min(W - 12, x + w), y + 11, ink);
+      x += w + 6 + Math.floor(rnd() * 4);
+    }
+  }
+  fill(12, H - 190, W - 12, H - 20, [200, 60, 60]);
+  return { img, videoTop: top / H, videoBottom: (top + vh) / H };
+}
+
+describe('phone screen recordings', () => {
+  for (const dark of [false, true]) {
+    it(`finds the keyboard in a portrait YouTube recording (${dark ? 'dark' : 'light'} page)`, () => {
+      const { img, videoTop, videoBottom } = phoneRecording(dark);
+      const box = detectKeyboard(img);
+      expect(box).not.toBeNull();
+      expect(box!.yTop).toBeGreaterThan(videoTop);
+      expect(box!.yBottom).toBeLessThanOrEqual(videoBottom + 0.01);
+      const l = buildLayout(img, box!, 0);
+      if ('error' in l) throw new Error(l.error);
+      expect(l.keys.length).toBe(88);
+      expect(pitchName(l.keys[0].pitch)).toBe('A0');
+    });
+  }
+});

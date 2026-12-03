@@ -25,6 +25,15 @@ interface Found {
   readFrom: 'keys' | 'bars';
 }
 
+/** In a tall phone recording, show just the band around the keyboard (about a video's height) instead of the whole screen. */
+function viewFor(b: KeyboardBox, img: { width: number; height: number }) {
+  if (img.height <= img.width * 1.1) return { y0: 0, y1: 1 };
+  const h = Math.min(1, (img.width * 0.6) / img.height);
+  const y1 = Math.min(1, b.yBottom + 0.01);
+  const y0 = Math.max(0, y1 - h);
+  return { y0, y1: Math.min(1, y0 + h) };
+}
+
 const fmt = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
 export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onSaved: (id: string) => void }) {
@@ -38,6 +47,9 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
   const [frame, setFrame] = useState<ImageData | null>(null);
   const [box, setBox] = useState<KeyboardBox | null>(null);
   const [octave, setOctave] = useState(0);
+  /** Which part of the frame is shown (top and bottom, as fractions): zoomed to the keyboard in tall phone recordings. */
+  const [view, setView] = useState({ y0: 0, y1: 1 });
+  const [auto, setAuto] = useState(false);
   const [layout, setLayout] = useState<KeyLayout | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [opening, setOpening] = useState('');
@@ -139,10 +151,14 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
       const img = await showFrame(d * f);
       const b = img && detectKeyboard(img);
       if (b) {
+        setView(viewFor(b, img));
+        setAuto(true);
         applyBox(b, 0, img);
         return;
       }
     }
+    setAuto(false);
+    setView({ y0: 0, y1: 1 });
     setProblem("Couldn't find a keyboard automatically. Move to a frame where the keyboard shows and tap “Find the keyboard”, or drag the box's edges onto it.");
     setBox({ x0: 0.02, x1: 0.98, yTop: 0.75, yBottom: 0.95, barY: defaultBarY(0.75, 0.95) });
   }
@@ -174,7 +190,11 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
   function findAgain() {
     if (!frame) return;
     const b = detectKeyboard(frame);
-    if (b) applyBox(b, octave);
+    if (b) {
+      setView(viewFor(b, frame));
+      setAuto(true);
+      applyBox(b, octave);
+    }
     else setProblem("No keyboard on this frame. Move to one where the keys show clearly, with few keys lit.");
   }
 
@@ -184,30 +204,32 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
     if (!c || !frame || phase !== 'frame') return;
     // As big as fits: the full width, but no taller than about 60% of the screen.
     const room = c.parentElement?.clientWidth ?? frame.width;
-    const scale = Math.min(room / frame.width, (window.innerHeight * 0.6) / frame.height);
+    const shownH = frame.height * (view.y1 - view.y0);
+    const scale = Math.min(room / frame.width, (window.innerHeight * 0.6) / shownH);
     const cssW = frame.width * scale;
     const dpr = window.devicePixelRatio || 1;
     c.width = Math.round(cssW * dpr);
-    c.height = Math.round(frame.height * scale * dpr);
+    c.height = Math.round(shownH * scale * dpr);
     c.style.width = `${cssW}px`;
-    c.style.height = `${frame.height * scale}px`;
+    c.style.height = `${shownH * scale}px`;
     const ctx = c.getContext('2d')!;
     const tmp = document.createElement('canvas');
     tmp.width = frame.width;
     tmp.height = frame.height;
     tmp.getContext('2d')!.putImageData(frame, 0, 0);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(tmp, 0, 0, c.width, c.height);
+    ctx.drawImage(tmp, 0, view.y0 * frame.height, frame.width, shownH, 0, 0, c.width, c.height);
     if (!box) return;
     const W = c.width;
-    const H = c.height;
+    // Positions are fractions of the whole frame; Y() turns one into a spot on the zoomed picture.
+    const Y = (f: number) => ((f - view.y0) / (view.y1 - view.y0)) * c.height;
     ctx.lineWidth = 2 * dpr;
     ctx.strokeStyle = '#f5b84b';
-    ctx.strokeRect(box.x0 * W, box.yTop * H, (box.x1 - box.x0) * W, (box.yBottom - box.yTop) * H);
+    ctx.strokeRect(box.x0 * W, Y(box.yTop), (box.x1 - box.x0) * W, Y(box.yBottom) - Y(box.yTop));
     ctx.setLineDash([6 * dpr, 4 * dpr]);
     ctx.beginPath();
-    ctx.moveTo(box.x0 * W, box.barY * H);
-    ctx.lineTo(box.x1 * W, box.barY * H);
+    ctx.moveTo(box.x0 * W, Y(box.barY));
+    ctx.lineTo(box.x1 * W, Y(box.barY));
     ctx.stroke();
     ctx.setLineDash([]);
     // Edge handles.
@@ -220,10 +242,10 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
       [(box.x0 + box.x1) / 2, box.yBottom],
       [(box.x0 + box.x1) / 2, box.barY],
     ])
-      ctx.fillRect(x * W - hs / 2, y * H - hs / 2, hs, hs);
+      ctx.fillRect(x * W - hs / 2, Y(y) - hs / 2, hs, hs);
     if (!layout) return;
     for (const k of layout.keys) {
-      const y = (k.black ? layout.blackY : layout.whiteY) * H;
+      const y = Y(k.black ? layout.blackY : layout.whiteY);
       ctx.fillStyle = k.pitch === MIDDLE_C ? '#ff5a5a' : k.black ? '#4cb8e8' : '#f5b84b';
       ctx.beginPath();
       ctx.arc(k.x * W, y, (k.pitch === MIDDLE_C ? 3.5 : 2) * dpr, 0, Math.PI * 2);
@@ -232,10 +254,10 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
         ctx.font = `${10 * dpr}px system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillStyle = k.pitch === MIDDLE_C ? '#ff5a5a' : '#f5b84b';
-        ctx.fillText(pitchName(k.pitch), k.x * W, box.yTop * H - 4 * dpr);
+        ctx.fillText(pitchName(k.pitch), k.x * W, Y(box.yTop) - 4 * dpr);
       }
     }
-  }, [frame, box, layout, phase]);
+  }, [frame, box, layout, phase, view]);
 
   // Dragging an edge of the box (or the dashed bar line).
   const drag = useRef<keyof KeyboardBox | null>(null);
@@ -243,9 +265,9 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
     if (!box) return null;
     const r = e.currentTarget.getBoundingClientRect();
     const x = (e.clientX - r.left) / r.width;
-    const y = (e.clientY - r.top) / r.height;
+    const y = view.y0 + ((e.clientY - r.top) / r.height) * (view.y1 - view.y0);
     const tolX = 24 / r.width;
-    const tolY = 24 / r.height;
+    const tolY = (24 / r.height) * (view.y1 - view.y0);
     const inX = x > box.x0 - tolX && x < box.x1 + tolX;
     const inY = y > box.barY - tolY && y < box.yBottom + tolY;
     const options: [keyof KeyboardBox, number][] = [];
@@ -264,13 +286,16 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
     const k = drag.current;
     if (!k || !box) return;
     const r = e.currentTarget.getBoundingClientRect();
-    const v = k === 'x0' || k === 'x1' ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
+    const v = k === 'x0' || k === 'x1' ? (e.clientX - r.left) / r.width : view.y0 + ((e.clientY - r.top) / r.height) * (view.y1 - view.y0);
     const next = { ...box, [k]: Math.max(0, Math.min(1, v)) };
     if (next.x1 - next.x0 < 0.1 || next.yBottom - next.yTop < 0.03 || next.barY >= next.yTop) return;
     setBox(next);
   }
   function onPointerUp() {
-    if (drag.current && box) applyBox(box, octave);
+    if (drag.current && box) {
+      setAuto(false);
+      applyBox(box, octave);
+    }
     drag.current = null;
   }
 
@@ -364,8 +389,9 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
             Most color each hand differently, which tells the app which hand plays what.
           </p>
           <p className="note">
-            <b>To get a video from YouTube:</b> play the tutorial full screen, with the phone sideways, and record it with the iPhone's
-            Screen Recording (Control Center). Trim the start and end in the next step. Keep these recordings for your own practice.
+            <b>To get a video from YouTube:</b> record the tutorial playing with the iPhone's Screen Recording (Control Center). Holding
+            the phone upright works; full screen with the phone sideways gives the sharpest picture. The app finds the keyboard and
+            middle C by itself. Trim the start and end in the next step. Keep these recordings for your own practice.
           </p>
           <p className="note">
             <b>Skip the wait:</b> after you tap the video in the picker, tap <b>Options</b> (bottom left), choose{' '}
@@ -437,14 +463,21 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
           </section>
           <section className="card">
             <div className="card-head">
-              <h2>1. Line up the keyboard</h2>
+              <h2>{auto && layout ? '1. Keyboard found' : '1. Line up the keyboard'}</h2>
               <span className="dim">{range ?? 'not found yet'}</span>
             </div>
-            <p className="note">
-              The <b>box</b> should sit exactly on the keys, and the <b>dashed line</b> just above them, where the bars land. Drag an edge
-              to move it. Dots mark the spots read on each key; <b style={{ color: '#ff5a5a' }}>red</b> is middle C. Check the C labels
-              against the video and shift the octave if they're off.
-            </p>
+            {auto && layout ? (
+              <p className="note">
+                Found the keyboard for you: <b>{range}</b>. The <b style={{ color: '#ff5a5a' }}>red dot</b> is middle C. Nothing to do
+                here unless the C labels don't match the video; then tap Octave − or +.
+              </p>
+            ) : (
+              <p className="note">
+                The <b>box</b> should sit exactly on the keys, and the <b>dashed line</b> just above them, where the bars land. Drag an
+                edge to move it. Dots mark the spots read on each key; <b style={{ color: '#ff5a5a' }}>red</b> is middle C. Check the C
+                labels against the video and shift the octave if they're off.
+              </p>
+            )}
             <div className="row">
               <button className="btn" onClick={findAgain}>Find the keyboard</button>
               <div className="stepper">

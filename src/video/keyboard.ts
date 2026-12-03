@@ -111,19 +111,25 @@ function rowInfo(img: Img, y: number): RowInfo {
   return { y, a: best.a, b: best.b, darkFrac: len > 0 ? best.dark / len : 1, darkRuns: best.runs };
 }
 
-/** Find the keyboard in a frame where it's visible (ideally with no keys lit). */
+/**
+ * Find the keyboard in a frame where it's visible (ideally with no keys lit).
+ * Looks over the whole picture, since in a portrait phone recording the video
+ * (and its keyboard) sits in a band near the top. Every band that looks like
+ * keys is checked for a real piano pattern of black keys; the biggest one
+ * that has it wins, so lines of text on a web page don't fool it.
+ */
 export function detectKeyboard(img: Img): KeyboardBox | null {
   const { width: W, height: H } = img;
   const kinds: ('black' | 'white' | null)[] = new Array(H).fill(null);
   const infos: RowInfo[] = [];
-  for (let y = Math.floor(H * 0.3); y < H; y++) {
+  for (let y = 0; y < H; y++) {
     const r = rowInfo(img, y);
     infos[y] = r;
     const long = r.b - r.a >= W * 0.3;
     if (long && r.darkFrac < 0.2) kinds[y] = 'white';
     else if (long && r.darkFrac > 0.25 && r.darkFrac < 0.7 && r.darkRuns >= 5) kinds[y] = 'black';
   }
-  let best: { top: number; bottom: number; score: number } | null = null;
+  const found: { top: number; bottom: number; score: number }[] = [];
   for (let y = 0; y < H; y++) {
     if (kinds[y] !== 'black') continue;
     if (kinds[y - 1] === 'black') continue; // only start at the top of a striped band
@@ -136,24 +142,28 @@ export function detectKeyboard(img: Img): KeyboardBox | null {
     if (kinds[yw] !== 'white') continue;
     let ye = yw;
     let misses = 0;
-    while (ye + 1 < H && (kinds[ye + 1] === 'white' || (misses < 2 && ye + 2 < H && kinds[ye + 2] === 'white'))) {
+    // White keys are shorter than the black keys are tall, give or take: stop
+    // well before a long white page below the keyboard counts as keys.
+    const maxWhite = Math.max(4, Math.round(blackRows * 1.2));
+    while (ye + 1 < H && ye - yw + 1 < maxWhite && (kinds[ye + 1] === 'white' || (misses < 2 && ye + 2 < H && kinds[ye + 2] === 'white'))) {
       if (kinds[ye + 1] !== 'white') misses++;
       ye++;
     }
     const whiteRows = ye - yw + 1;
     if (blackRows < 3 || whiteRows < 2) continue;
-    const score = blackRows + whiteRows;
-    if (!best || score > best.score) best = { top: y, bottom: ye, score };
+    found.push({ top: y, bottom: ye, score: blackRows + whiteRows });
   }
-  if (!best) return null;
-  const whites = infos.slice(best.bottom - Math.max(1, Math.floor((best.bottom - best.top) * 0.2)), best.bottom + 1).filter(Boolean);
-  const as = whites.map((r) => r.a).sort((p, q) => p - q);
-  const bs = whites.map((r) => r.b).sort((p, q) => p - q);
-  const x0 = as[as.length >> 1] / W;
-  const x1 = bs[bs.length >> 1] / W;
-  const yTop = best.top / H;
-  const yBottom = (best.bottom + 1) / H;
-  return { x0, x1, yTop, yBottom, barY: defaultBarY(yTop, yBottom) };
+  found.sort((p, q) => q.score - p.score);
+  for (const c of found.slice(0, 8)) {
+    const whites = infos.slice(c.bottom - Math.max(1, Math.floor((c.bottom - c.top) * 0.2)), c.bottom + 1).filter(Boolean);
+    const as = whites.map((r) => r.a).sort((p, q) => p - q);
+    const bs = whites.map((r) => r.b).sort((p, q) => p - q);
+    const yTop = c.top / H;
+    const yBottom = (c.bottom + 1) / H;
+    const box = { x0: as[as.length >> 1] / W, x1: bs[bs.length >> 1] / W, yTop, yBottom, barY: defaultBarY(yTop, yBottom) };
+    if (!('error' in buildLayout(img, box))) return box;
+  }
+  return null;
 }
 
 /** A little above the keys: clear of the red felt strip and the sparks some videos draw there. */
