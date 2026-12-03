@@ -48,6 +48,8 @@ export interface KeyLayout {
   unit: number;
   /** Octave shift the reader applied to the automatic guess. */
   octaveShift: number;
+  /** Share of the black keys that were seen directly (0–1): how clear this frame was. */
+  clarity: number;
 }
 
 // Where the black keys sit within an octave, in white-key widths from C.
@@ -226,12 +228,8 @@ export function buildLayout(img: Img, box: KeyboardBox, octaveShift = 0): KeyLay
   if (runs.length < 4) return { error: "Couldn't find the black keys. Move the box so it covers the keys, on a frame where few keys are lit." };
 
   const gaps = runs.slice(1).map((r, i) => r.c - runs[i].c);
-  const sortedGaps = [...gaps].sort((p, q) => p - q);
-  const s0 = sortedGaps[Math.floor(sortedGaps.length * 0.25)];
-  const ones = gaps.filter((g) => g > s0 * 0.75 && g < s0 * 1.3);
-  const s = ones.reduce((t, g) => t + g, 0) / ones.length;
   const U = [0];
-  for (const g of gaps) U.push(U[U.length - 1] + Math.max(1, Math.round(g / s)));
+  for (const n of gapUnits(gaps)) U.push(U[U.length - 1] + n);
 
   // Which white-key boundary is the first black key on? Try all seven.
   let shift = 0;
@@ -274,6 +272,14 @@ export function buildLayout(img: Img, box: KeyboardBox, octaveShift = 0): KeyLay
   const keys: VideoKey[] = [];
   const unit = b / W;
   const found = runs.map((r, i) => ({ u: us[i], c: r.c }));
+  // Black keys sit a little off their white-key border (pushed apart within
+  // their groups on most keyboards). Learn each spot's usual offset from the
+  // keys that were seen, for placing the ones that weren't.
+  const offsetOf = new Map<number, number>();
+  for (const spot of BLACK_SPOTS) {
+    const rs = found.filter((f) => (((f.u % 7) + 7) % 7) === spot).map((f) => f.c - (a + b * f.u));
+    if (rs.length) offsetOf.set(spot, rs.sort((p, q) => p - q)[rs.length >> 1]);
+  }
   for (let w = nL; w <= nR; w++) {
     keys.push({
       pitch: whitePitch(w + 7 * k),
@@ -288,13 +294,45 @@ export function buildLayout(img: Img, box: KeyboardBox, octaveShift = 0): KeyLay
       keys.push({
         pitch: whitePitch(w + 7 * k) + 1,
         black: true,
-        x: (seen ? seen.c : a + b * boundary) / W,
+        x: (seen ? seen.c : a + b * boundary + (offsetOf.get(((boundary % 7) + 7) % 7) ?? 0)) / W,
         keyHalf: unit * 0.13,
         barHalf: unit * 0.1,
       });
     }
   }
-  return { box, keys, blackY, whiteY, unit, octaveShift };
+  const blacks = keys.filter((k) => k.black).length;
+  return { box, keys, blackY, whiteY, unit, octaveShift, clarity: blacks ? Math.min(1, runs.length / blacks) : 0 };
+}
+
+/**
+ * How many white keys apart each pair of neighbouring black keys is. The
+ * gaps come in two sizes, "one white key" (C♯–D♯, F♯–G♯, G♯–A♯) and "two"
+ * (D♯–F♯, A♯–C♯), but on a real piano the black keys are pushed apart
+ * within their groups, so the two sizes can be as close as 1.2 and 1.7 white
+ * keys. Sort the gaps into a short and a long group instead of dividing by
+ * the shortest. A gap well beyond the long ones means a black key was missed.
+ */
+export function gapUnits(gaps: number[]): number[] {
+  if (!gaps.length) return [];
+  const sorted = [...gaps].sort((p, q) => p - q);
+  const pct = (f: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * f))];
+  // Ignore gaps from missed keys while finding the two sizes.
+  const usable = sorted.filter((g) => g <= pct(0.1) * 2.1);
+  let m1 = usable[0];
+  let m2 = usable[usable.length - 1];
+  for (let it = 0; it < 20 && m2 > m1; it++) {
+    const cut = (m1 + m2) / 2;
+    const lo = usable.filter((g) => g < cut);
+    const hi = usable.filter((g) => g >= cut);
+    if (!lo.length || !hi.length) break;
+    m1 = lo.reduce((t, g) => t + g, 0) / lo.length;
+    m2 = hi.reduce((t, g) => t + g, 0) / hi.length;
+  }
+  // No clear second size: fall back to multiples of the shortest gap.
+  if (!(m2 > m1 * 1.15)) return gaps.map((g) => Math.max(1, Math.round(g / m1)));
+  // An octave is 3 short gaps and 2 long ones, 7 white keys in all.
+  const white = (3 * m1 + 2 * m2) / 7;
+  return gaps.map((g) => (g < (m1 + m2) / 2 ? 1 : Math.max(2, Math.round(g / white))));
 }
 
 export const SAMPLE_BYTES = 6;

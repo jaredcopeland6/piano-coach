@@ -31,6 +31,8 @@ export interface FakeOptions {
   /** Fall speed, in frame heights per second. */
   speed?: number;
   noise?: number;
+  /** How far each black key sits from its white-key border, in white-key widths (spots 1, 2, 4, 5, 6 from C). */
+  blackOffsets?: Record<number, number>;
 }
 
 const BLACK_OFFSET: Record<number, number> = { 1: -0.08, 2: 0.08, 4: -0.1, 5: 0, 6: 0.1 };
@@ -70,8 +72,9 @@ export function renderFakeFrame(img: Img, notes: FakeNote[], t: number, o: FakeO
     const abs = o.lowWhite + w;
     keys.push({ pitch: whitePitch(abs), black: false, xa: x0 + w * unit, xb: x0 + (w + 1) * unit });
     const spot = (abs + 1) % 7;
-    if (w + 1 < o.whiteCount && spot in BLACK_OFFSET) {
-      const c = x0 + (w + 1 + BLACK_OFFSET[spot]) * unit;
+    const offsets = o.blackOffsets ?? BLACK_OFFSET;
+    if (w + 1 < o.whiteCount && spot in offsets) {
+      const c = x0 + (w + 1 + offsets[spot]) * unit;
       keys.push({ pitch: whitePitch(abs) + 1, black: true, xa: c - unit * 0.29, xb: c + unit * 0.29 });
     }
   }

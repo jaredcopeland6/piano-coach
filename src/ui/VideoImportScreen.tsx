@@ -146,16 +146,24 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
     setDuration(d);
     setTrim({ start: 0, end: d });
     setPhase('frame');
-    // Look for the keyboard a little way in (intros often have a title card).
-    for (const f of [0.25, 0.5, 0.1, 0.75, 0.05]) {
+    // Look at a few moments (intros often have a title card, and hands or lit
+    // keys can hide part of the keyboard) and keep the clearest view of it.
+    let best: { t: number; img: ImageData; box: KeyboardBox; clarity: number } | null = null;
+    for (const f of [0.25, 0.5, 0.1, 0.75, 0.05, 0.4, 0.9]) {
       const img = await showFrame(d * f);
       const b = img && detectKeyboard(img);
-      if (b) {
-        setView(viewFor(b, img));
-        setAuto(true);
-        applyBox(b, 0, img);
-        return;
-      }
+      if (!img || !b) continue;
+      const l = buildLayout(img, b, 0);
+      const clarity = 'error' in l ? 0 : l.clarity;
+      if (!best || clarity > best.clarity) best = { t: d * f, img, box: b, clarity };
+      if (clarity >= 0.98) break;
+    }
+    if (best) {
+      await showFrame(best.t);
+      setView(viewFor(best.box, best.img));
+      setAuto(true);
+      applyBox(best.box, 0, best.img);
+      return;
     }
     setAuto(false);
     setView({ y0: 0, y1: 1 });

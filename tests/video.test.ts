@@ -234,3 +234,31 @@ describe('phone screen recordings', () => {
     });
   }
 });
+
+describe('keyboards drawn like a real piano', () => {
+  // Black keys pushed apart within their groups, as on a real piano (and in
+  // Jared's first real video): the short and long gaps between black keys
+  // are much closer in size than 1 and 2 white keys.
+  const REAL: FakeOptions = { ...FULL, width: 960, height: 540, blackOffsets: { 1: -0.17, 2: 0.17, 4: -0.22, 5: 0, 6: 0.22 } };
+
+  it('names every key and puts every black key on its key', () => {
+    const l = layoutFor(REAL);
+    expect(l.keys.length).toBe(88);
+    expect(pitchName(l.keys[0].pitch)).toBe('A0');
+    expect(pitchName(l.keys[87].pitch)).toBe('C8');
+    const unit = 0.96 / 52;
+    const spotOf = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6]; // semitone → white-key border it sits on
+    for (const k of l.keys.filter((k) => k.black)) {
+      const oct = Math.floor(k.pitch / 12) - 1;
+      const spot = spotOf[k.pitch % 12];
+      const border = oct * 7 + spot - 5; // white keys from A0
+      const want = 0.02 + (border + REAL.blackOffsets![spot]) * unit;
+      expect(Math.abs(k.x - want)).toBeLessThan(unit * 0.12);
+    }
+  });
+
+  it('reads the piece correctly', () => {
+    const r = read(PIECE, REAL);
+    expect(summary(snapChords(r.notes))).toEqual(summary(PIECE));
+  });
+});
