@@ -17,7 +17,7 @@ import { frameCanvas, readVideo, seekTo } from '../video/reader';
 import { estimateTempo, guessHands, snapChords, videoSong, type HandGuess } from '../video/videoSong';
 import { useWakeLock } from './useWakeLock';
 
-type Phase = 'pick' | 'frame' | 'reading' | 'review';
+type Phase = 'pick' | 'opening' | 'frame' | 'reading' | 'review';
 
 interface Found {
   notes: VideoNote[];
@@ -40,6 +40,7 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
   const [octave, setOctave] = useState(0);
   const [layout, setLayout] = useState<KeyLayout | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [opening, setOpening] = useState('');
   const [trim, setTrim] = useState({ start: 0, end: 0 });
   const [progress, setProgress] = useState(0);
   const [stalled, setStalled] = useState(false);
@@ -69,7 +70,29 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
     setFound(null);
     setProblem(null);
     setOctave(0);
+    setOpening(`Opening “${f.name}” (${(f.size / 1e6).toFixed(0)} MB)…`);
+    setPhase('opening');
   }
+
+  // Once a video is picked: load it, wake it up, then look for the keyboard.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!file || !v) return;
+    let cancelled = false;
+    openVideo(v, (msg) => !cancelled && setOpening(msg))
+      .then((ok) => {
+        if (!cancelled && ok) return onLoaded();
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setProblem(e instanceof Error ? e.message : String(e));
+        setPhase('pick');
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file]);
 
   async function onLoaded() {
     const v = videoRef.current!;
@@ -91,11 +114,9 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
     }
     if (!Number.isFinite(d) || d <= 0) {
       setProblem("This video can't be read here. Try a screen recording saved to Photos (MP4 or MOV).");
+      setPhase('pick');
       return;
     }
-    // iPhone only draws a video's frames once it has played; muted, that needs no tap.
-    await v.play().catch(() => {});
-    v.pause();
     setDuration(d);
     setTrim({ start: 0, end: d });
     setPhase('frame');
@@ -314,7 +335,7 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
       <header className="setup-head">
         <button className="icon-btn" onClick={onBack} aria-label="Back">‹</button>
         <h1>Song from a video</h1>
-        {phase !== 'pick' && phase !== 'reading' && (
+        {phase !== 'pick' && phase !== 'reading' && phase !== 'opening' && (
           <button className="btn" onClick={() => fileRef.current?.click()}>Another video</button>
         )}
       </header>
@@ -339,17 +360,27 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
         </section>
       )}
 
-      {/* The video itself: hidden until reading, when it plays (muted) so you can see progress. */}
+      {phase === 'opening' && (
+        <section className="card">
+          <h2>Opening the video…</h2>
+          <p className="note">{opening}</p>
+        </section>
+      )}
+
+      {/* The video itself. iPhone won't load or play a video it can't see, so it's shown while
+          opening and reading (muted), and only tucked away while you line up the keyboard. */}
       {file && (
         <video
           ref={videoRef}
           src={file.url}
-          className={`video-src ${phase === 'reading' ? 'shown' : ''}`}
+          className={`video-src ${phase === 'reading' || phase === 'opening' ? 'shown' : ''}`}
           muted
           playsInline
           preload="auto"
-          onLoadedMetadata={() => videoRef.current && seekTo(videoRef.current, 0.01).then(onLoaded)}
-          onError={() => setProblem("This video can't be played here. Try a screen recording saved to Photos (MP4 or MOV).")}
+          onError={() => {
+            setProblem("This video can't be played here. Try a screen recording saved to Photos (MP4 or MOV).");
+            setPhase('pick');
+          }}
         />
       )}
 
@@ -512,4 +543,41 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
       )}
     </div>
   );
+}
+
+/** Wait for a media event, or give up after `ms`. */
+function waitFor(v: HTMLVideoElement, ready: () => boolean, events: string[], ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (ready()) return resolve(true);
+    const done = (ok: boolean) => {
+      clearTimeout(timer);
+      events.forEach((e) => v.removeEventListener(e, check));
+      resolve(ok);
+    };
+    const check = () => ready() && done(true);
+    const timer = setTimeout(() => done(ready()), ms);
+    events.forEach((e) => v.addEventListener(e, check));
+  });
+}
+
+/**
+ * Get a picked video ready to draw frames from. iPhone Safari loads a video
+ * lazily and only paints its frames after it has played, so: load, play a
+ * moment (muted, which needs no tap), pause. Every wait has a time limit, so
+ * a video that won't open says so instead of hanging.
+ */
+async function openVideo(v: HTMLVideoElement, say: (msg: string) => void): Promise<boolean> {
+  say('Reading the video’s details…');
+  v.load();
+  if (!(await waitFor(v, () => v.readyState >= 1, ['loadedmetadata'], 20000))) {
+    throw new Error("The video didn't open. Try a screen recording saved to Photos (MP4 or MOV), or a shorter one.");
+  }
+  say('Getting the first picture…');
+  const played = v.play();
+  await Promise.race([played.catch(() => {}), new Promise((r) => setTimeout(r, 2500))]);
+  v.pause();
+  if (!(await waitFor(v, () => v.readyState >= 2, ['loadeddata', 'canplay', 'seeked'], 10000))) {
+    throw new Error("The video opened but won't show its picture. Try again, or try a different recording.");
+  }
+  return true;
 }

@@ -28,13 +28,16 @@ export function frameCanvas(video: HTMLVideoElement, width = READ_WIDTH) {
   };
 }
 
+/** Jump to `t` seconds and wait for the picture there (gives up after 5 s rather than hang). */
 export function seekTo(video: HTMLVideoElement, t: number): Promise<void> {
   return new Promise((resolve) => {
     if (Math.abs(video.currentTime - t) < 1e-3 && video.readyState >= 2) return resolve();
     const done = () => {
+      clearTimeout(timer);
       video.removeEventListener('seeked', done);
       resolve();
     };
+    const timer = setTimeout(done, 5000);
     video.addEventListener('seeked', done);
     video.currentTime = t;
   });
