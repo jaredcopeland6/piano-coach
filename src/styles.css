@@ -1018,3 +1018,81 @@ input:focus-visible {
   font-size: 14px;
   max-width: calc(100% - 24px);
 }
+
+/* ── Song from a video ── */
+.video-import > .row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.video-import > .row .btn.primary.wide {
+  flex: 1;
+}
+
+.video-src {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.video-src.shown {
+  position: static;
+  width: 100%;
+  max-height: 40vh;
+  height: auto;
+  opacity: 1;
+  border-radius: 14px;
+  background: #000;
+}
+
+.frame-canvas {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  border-radius: 10px;
+  background: #000;
+  touch-action: none;
+}
+
+.card .row.scrub input[type='range'] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.text-input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.text-input.num {
+  flex: 0 0 96px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.hand-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: 14px;
+}
+
+.hand-chip i {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--text-dim);
+}

@@ -3,12 +3,14 @@ import { applyUpdate, onUpdateReady, updateReady } from './pwa';
 import { LibraryScreen } from './ui/LibraryScreen';
 import { PracticeScreen } from './ui/PracticeScreen';
 import { SetupScreen } from './ui/SetupScreen';
+import { VideoImportScreen } from './ui/VideoImportScreen';
 
 // Screens are tied to the address (#/song/<id>), so the phone's back gesture works.
-type Route = { screen: 'library' } | { screen: 'setup' } | { screen: 'practice'; id: string };
+type Route = { screen: 'library' } | { screen: 'setup' } | { screen: 'video' } | { screen: 'practice'; id: string };
 
 function routeFromHash(): Route {
   if (location.hash === '#/setup') return { screen: 'setup' };
+  if (location.hash === '#/video') return { screen: 'video' };
   const m = location.hash.match(/^#\/song\/(.+)$/);
   return m ? { screen: 'practice', id: decodeURIComponent(m[1]) } : { screen: 'library' };
 }
@@ -30,8 +32,14 @@ export function App() {
       <PracticeScreen songId={route.id} onBack={goBack} onSetup={() => (location.hash = '/setup')} />
     ) : route.screen === 'setup' ? (
       <SetupScreen onBack={goBack} />
+    ) : route.screen === 'video' ? (
+      <VideoImportScreen onBack={goBack} onSaved={(id) => location.replace(`#/song/${encodeURIComponent(id)}`)} />
     ) : (
-      <LibraryScreen onOpen={(id) => (location.hash = `/song/${encodeURIComponent(id)}`)} onSetup={() => (location.hash = '/setup')} />
+      <LibraryScreen
+        onOpen={(id) => (location.hash = `/song/${encodeURIComponent(id)}`)}
+        onSetup={() => (location.hash = '/setup')}
+        onVideo={() => (location.hash = '/video')}
+      />
     );
   return (
     <>

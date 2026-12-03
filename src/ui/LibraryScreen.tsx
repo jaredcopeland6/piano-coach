@@ -6,7 +6,7 @@ import { deleteSong, getAllProgress, listSongs, requestPersistence, saveSong } f
 
 const SAMPLE = 'samples/ode-to-joy.musicxml';
 
-export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => void; onSetup: () => void }) {
+export function LibraryScreen({ onOpen, onSetup, onVideo }: { onOpen: (id: string) => void; onSetup: () => void; onVideo: () => void }) {
   const [songs, setSongs] = useState<Song[] | null>(null);
   const [progress, setProgress] = useState<Record<string, SongProgress>>({});
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +64,9 @@ export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => voi
           <button className="btn" onClick={onSetup}>
             Setup
           </button>
+          <button className="btn" onClick={onVideo}>
+            From a video
+          </button>
           <button className="btn primary" onClick={() => fileRef.current?.click()} disabled={busy}>
             {busy ? 'Opening…' : 'Import a song'}
           </button>
@@ -84,7 +87,7 @@ export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => voi
         <div className="empty">
           <p>
             Import a <b>MusicXML</b> (.musicxml, .mxl) or <b>MIDI</b> (.mid) file. MusicXML is better: it knows which
-            hand plays each note. MuseScore exports both.
+            hand plays each note. MuseScore exports both. Or make one <b>from a video</b> of a falling-notes tutorial.
           </p>
           <button className="btn" onClick={addSample} disabled={busy}>Try the sample: Ode to Joy</button>
         </div>
@@ -95,8 +98,8 @@ export function LibraryScreen({ onOpen, onSetup }: { onOpen: (id: string) => voi
               <button className="song-main" onClick={() => onOpen(s.id)}>
                 <span className="song-title">{s.title}</span>
                 <span className="song-meta">
-                  {s.measures.length} measures · {s.source === 'musicxml' ? 'MusicXML' : 'MIDI'} ·{' '}
-                  {s.handSource === 'split' ? 'hands split by pitch' : 'hands from the file'}
+                  {s.measures.length} measures · {s.source === 'musicxml' ? 'MusicXML' : s.source === 'video' ? 'from a video' : 'MIDI'} ·{' '}
+                  {s.handSource === 'split' ? 'hands split by pitch' : s.handSource === 'color' ? 'hands from the colors' : 'hands from the file'}
                 </span>
                 <SongProgressBar song={s} progress={progress[s.id]} />
               </button>

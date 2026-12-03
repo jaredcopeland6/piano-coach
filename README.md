@@ -31,11 +31,20 @@ Live: https://jaredcopeland6.github.io/piano-coach/
   trouble spot", summary in the song list); an "update available" banner;
   keyboard shortcuts (Space, ← →, L/B/R, Esc); and the optional sheet-music
   strip (OpenSheetMusicDisplay) with a cursor that follows repeats.
-- Still open from the original plan: the stretch goal (turn an audio file you
-  own into notes with Basic Pitch).
+- **Song from a video (done, replaces the Basic Pitch stretch goal):** reads
+  a "falling notes" tutorial video (e.g. an iPhone screen recording) on the
+  device: finds the on-screen keyboard and names its keys from the black-key
+  pattern, plays the video muted at double speed watching which keys light up
+  (or, with no lit keys, which bars fall onto them), splits repeated notes at
+  gaps between bars, tells the hands apart by note colour, guesses a tempo for
+  the measure lines, and saves the notes as a song. The video isn't kept.
+  Code in `src/video/`; tests draw a fake tutorial (`fakeTutorial.ts`).
 
-Known limit: when two notes share almost all their overtones (an octave, or
-a note and the 12th above), playing only the lower one can count both.
+Known limits: when two notes share almost all their overtones (an octave, or
+a note and the 12th above), playing only the lower one can count both. A song
+from a video has no sheet music, and its measures depend on the tempo guess.
+In videos with only falling bars (no lit keys), a black key played at the same
+moment as a white neighbour by the same hand can be missed.
 
 ## How listening works
 
