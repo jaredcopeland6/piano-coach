@@ -41,6 +41,16 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
   const [layout, setLayout] = useState<KeyLayout | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [opening, setOpening] = useState('');
+  const [pickerGaveUp, setPickerGaveUp] = useState(false);
+
+  // Safari tells us when the picker closes without a file.
+  useEffect(() => {
+    const input = fileRef.current;
+    if (!input) return;
+    const onCancel = () => setPickerGaveUp(true);
+    input.addEventListener('cancel', onCancel);
+    return () => input.removeEventListener('cancel', onCancel);
+  }, []);
   const [trim, setTrim] = useState({ start: 0, end: 0 });
   const [progress, setProgress] = useState(0);
   const [stalled, setStalled] = useState(false);
@@ -61,7 +71,11 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
   function onPick(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     e.target.value = '';
-    if (!f) return;
+    if (!f) {
+      setPickerGaveUp(true);
+      return;
+    }
+    setPickerGaveUp(false);
     if (file) URL.revokeObjectURL(file.url);
     setFile({ url: URL.createObjectURL(f), name: f.name });
     setTitle(f.name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').trim());
@@ -353,10 +367,22 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
             <b>To get a video from YouTube:</b> play the tutorial full screen, with the phone sideways, and record it with the iPhone's
             Screen Recording (Control Center). Trim the start and end in the next step. Keep these recordings for your own practice.
           </p>
+          <p className="note">
+            <b>Skip the wait:</b> after you tap the video in the picker, tap <b>Options</b> (bottom left), choose{' '}
+            <b>Current</b> under Format, then the blue check. Otherwise the iPhone converts the whole video first, which can take
+            minutes for a long recording and sometimes stops partway.
+          </p>
           <p className="note">The video stays on this phone and isn't kept after reading: only the notes are saved.</p>
           <div className="row">
             <button className="btn primary" onClick={() => fileRef.current?.click()}>Choose a video</button>
           </div>
+          {pickerGaveUp && (
+            <p className="note warn">
+              The photo picker closed without a video. Try again, and in the picker tap <b>Options</b>, then <b>Current</b> under
+              Format, so the iPhone doesn't convert it. Keep the screen on until it's done. Trimming the recording in Photos first
+              also helps.
+            </p>
+          )}
         </section>
       )}
 

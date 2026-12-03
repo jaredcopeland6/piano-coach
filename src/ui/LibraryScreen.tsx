@@ -115,7 +115,11 @@ export function LibraryScreen({ onOpen, onSetup, onVideo }: { onOpen: (id: strin
           </li>
         </ul>
       )}
-      <p className="foot">Songs and progress stay on this device. Nothing is uploaded.</p>
+      <p className="foot">
+        Songs and progress stay on this device. Nothing is uploaded.
+        <br />
+        Version: {new Date(__BUILT_AT__).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+      </p>
     </div>
   );
 }

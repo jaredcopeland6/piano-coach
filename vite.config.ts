@@ -6,6 +6,8 @@ import { VitePWA } from 'vite-plugin-pwa';
 // GitHub Pages serves the app from /piano-coach/; local dev serves from /.
 export default defineConfig(({ command }) => ({
   base: command === 'build' ? '/piano-coach/' : '/',
+  // When this copy was built, shown in the song list so you can tell an update arrived.
+  define: { __BUILT_AT__: JSON.stringify(new Date().toISOString()) },
   plugins: [
     react(),
     VitePWA({

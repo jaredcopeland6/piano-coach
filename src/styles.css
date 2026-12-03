@@ -1096,3 +1096,7 @@ input:focus-visible {
   border-radius: 4px;
   background: var(--text-dim);
 }
+
+.card .note.warn {
+  color: var(--accent);
+}
