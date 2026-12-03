@@ -262,3 +262,23 @@ describe('keyboards drawn like a real piano', () => {
     expect(summary(snapChords(r.notes))).toEqual(summary(PIECE));
   });
 });
+
+describe('a shaded keyboard with glow and hands drawn over it', () => {
+  // Like Jared's first real recording: dim grey keys with thick lines between
+  // them, a glow that tints the keys next to a played one, and hands over the
+  // lower half of the keys.
+  const SHADED: FakeOptions = { ...FULL, width: 960, height: 540, shaded: true, blackOffsets: { 1: -0.17, 2: 0.17, 4: -0.22, 5: 0, 6: 0.22 } };
+
+  it('finds all 88 keys', () => {
+    const l = layoutFor(SHADED);
+    expect(l.keys.length).toBe(88);
+    expect(pitchName(l.keys[0].pitch)).toBe('A0');
+  });
+
+  it('reads only the played keys, not the glow around them or the hands', () => {
+    const r = read(PIECE, { ...SHADED, noise: 4 });
+    expect(r.readFrom).toBe('keys');
+    expect(summary(snapChords(r.notes))).toEqual(summary(PIECE));
+    expect(guessHands(snapChords(r.notes)).source).toBe('color');
+  });
+});

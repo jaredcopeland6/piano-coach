@@ -29,6 +29,9 @@ export interface ExtractResult {
 
 export const LIT = 55;
 export const BAR = 50;
+/** How colourful a lit key must be: spread between its strongest and weakest colour channel, and its strongest channel. */
+export const VIVID_CHROMA = 70;
+export const VIVID_BRIGHT = 110;
 
 export function extractNotes(samples: Uint8Array, times: number[], keys: { pitch: number; black: boolean }[]): ExtractResult {
   const F = times.length;
@@ -50,7 +53,7 @@ export function extractNotes(samples: Uint8Array, times: number[], keys: { pitch
     let anyLit = 0;
     let bars = 0;
     for (let k = 0; k < K; k++) {
-      const l = colorDist(samples, at(f, k, 3), keyRest, k * 3) > LIT;
+      const l = colorDist(samples, at(f, k, 3), keyRest, k * 3) > LIT && vivid(samples, at(f, k, 3));
       const b = colorDist(samples, at(f, k, 0), barRest, k * 3) > BAR;
       lit[f * K + k] = l ? 1 : 0;
       bar[f * K + k] = b ? 1 : 0;
@@ -206,3 +209,14 @@ export function median(v: number[]): number {
 }
 
 const hsvAt = (s: Uint8Array, i: number) => hsv([s[i], s[i + 1], s[i + 2]]);
+
+/**
+ * A played key lights up in a strong colour. Many videos also spread a
+ * glow over the keys around it, which only tints them (a greyish blue on
+ * white keys, a dark blue on black ones): not vivid enough to count.
+ */
+function vivid(s: Uint8Array, i: number): boolean {
+  const hi = Math.max(s[i], s[i + 1], s[i + 2]);
+  const lo = Math.min(s[i], s[i + 1], s[i + 2]);
+  return hi - lo >= VIVID_CHROMA && hi >= VIVID_BRIGHT;
+}

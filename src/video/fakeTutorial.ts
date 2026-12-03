@@ -33,6 +33,13 @@ export interface FakeOptions {
   noise?: number;
   /** How far each black key sits from its white-key border, in white-key widths (spots 1, 2, 4, 5, 6 from C). */
   blackOffsets?: Record<number, number>;
+  /**
+   * Draw it like the tutorial in Jared's first real recording: dim grey white
+   * keys shaded darker towards the top, thick dark lines between them, a
+   * glow that tints the keys around a played one, and hands drawn over the
+   * lower part of the keys.
+   */
+  shaded?: boolean;
 }
 
 const BLACK_OFFSET: Record<number, number> = { 1: -0.08, 2: 0.08, 4: -0.1, 5: 0, 6: 0.1 };
@@ -106,17 +113,50 @@ export function renderFakeFrame(img: Img, notes: FakeNote[], t: number, o: FakeO
     }
   }
   const blackBottom = yTop + (yBottom - yTop) * 0.62;
+  // The glow around played keys (shaded style): the colour of the nearest played key within two white keys.
+  const glowOf = (k: K): Rgb | null => {
+    if (!o.shaded) return null;
+    for (const [pitch, hand] of litHand) {
+      const p = keyOf.get(pitch);
+      if (p && Math.abs((p.xa + p.xb) / 2 - (k.xa + k.xb) / 2) < unit * 2.2) return colors[hand];
+    }
+    return null;
+  };
+  const mix = (a: Rgb, b: Rgb, f: number): Rgb => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
   for (const k of keys)
     if (!k.black) {
       const hand = litHand.get(k.pitch);
-      rect(k.xa, yTop, k.xb, yBottom, hand ? colors[hand] : [236, 236, 232]);
-      rect(k.xb - 1, yTop, k.xb, yBottom, [95, 95, 95]);
+      if (o.shaded) {
+        const glow = glowOf(k);
+        for (let y = yTop; y < yBottom; y++) {
+          const g = 85 + ((y - yTop) / (yBottom - yTop)) * 50;
+          const base: Rgb = glow ? mix([g, g, g], glow, 0.15) : [g, g, g];
+          rect(k.xa, y, k.xb, y + 1, hand ? colors[hand] : base);
+        }
+        rect(k.xb - unit * 0.22, yTop, k.xb, yBottom, [60, 60, 62]);
+      } else {
+        rect(k.xa, yTop, k.xb, yBottom, hand ? colors[hand] : [236, 236, 232]);
+        rect(k.xb - 1, yTop, k.xb, yBottom, [95, 95, 95]);
+      }
     }
   for (const k of keys)
     if (k.black) {
       const hand = litHand.get(k.pitch);
-      rect(k.xa, yTop, k.xb, blackBottom, hand ? dark(colors[hand]) : [24, 24, 26]);
+      const glow = glowOf(k);
+      const rest: Rgb = glow ? [glow[0] * 0.25, glow[1] * 0.25, glow[2] * 0.25] : [24, 24, 26];
+      rect(k.xa, yTop, k.xb, blackBottom, hand ? dark(colors[hand]) : rest);
     }
+  if (o.shaded) {
+    // A glowing line along the top of the keys, and a hand over each hand's notes (or resting).
+    rect(x0, yTop - 2, x1, yTop, [240, 240, 240]);
+    for (const hand of ['L', 'R'] as const) {
+      const playing = notes.filter((n) => n.hand === hand && n.start <= t + 0.3).at(-1);
+      const k = playing && keyOf.get(playing.pitch);
+      const cx = k ? (k.xa + k.xb) / 2 : hand === 'L' ? x0 + (x1 - x0) * 0.3 : x0 + (x1 - x0) * 0.6;
+      rect(cx - unit * 3, yTop + (yBottom - yTop) * 0.5, cx + unit * 3, yBottom, [205, 160, 130]);
+      for (let f = -2; f <= 2; f++) rect(cx + f * unit * 1.2 - unit * 0.3, yTop + (yBottom - yTop) * 0.4, cx + f * unit * 1.2 + unit * 0.3, yBottom, [215, 170, 140]);
+    }
+  }
 
   if (o.noise) {
     // Like video compression: a little random speckle.

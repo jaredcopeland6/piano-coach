@@ -253,10 +253,10 @@ export function VideoImportScreen({ onBack, onSaved }: { onBack: () => void; onS
       ctx.fillRect(x * W - hs / 2, Y(y) - hs / 2, hs, hs);
     if (!layout) return;
     for (const k of layout.keys) {
-      const y = Y(k.black ? layout.blackY : layout.whiteY);
+      const y = Y(k.low ? layout.whiteY : layout.blackY);
       ctx.fillStyle = k.pitch === MIDDLE_C ? '#ff5a5a' : k.black ? '#4cb8e8' : '#f5b84b';
       ctx.beginPath();
-      ctx.arc(k.x * W, y, (k.pitch === MIDDLE_C ? 3.5 : 2) * dpr, 0, Math.PI * 2);
+      ctx.arc(k.keyX * W, y, (k.pitch === MIDDLE_C ? 3.5 : 2) * dpr, 0, Math.PI * 2);
       ctx.fill();
       if (k.pitch % 12 === 0) {
         ctx.font = `${10 * dpr}px system-ui, sans-serif`;
